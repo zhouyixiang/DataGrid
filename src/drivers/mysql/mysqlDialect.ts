@@ -1,4 +1,11 @@
-import type { CanonicalType, CellValue } from '../../../shared/models.js';
+import type {
+  CanonicalType,
+  CellValue,
+  ChangesetPreview,
+  GridChangeset,
+  ParameterizedStatement,
+  TableDetails,
+} from '../../../shared/models.js';
 import type { ISqlDialect, SqlStatementSpan, TableDataRequest } from '../types.js';
 import { mapMysqlNativeType } from './mysqlTypes.js';
 
@@ -43,6 +50,123 @@ export class MySqlDialect implements ISqlDialect {
       sql: parts.join(' '),
       params: [req.limit, req.offset],
     };
+  }
+
+  private cellToParam(value: CellValue): unknown {
+    if (value.kind === 'null') {
+      return null;
+    }
+    if (value.kind === 'binary') {
+      return Buffer.from(value.previewHex, 'hex');
+    }
+    if (value.kind === 'boolean') {
+      return value.value === 'true' || value.value === '1' ? 1 : 0;
+    }
+    return value.value;
+  }
+
+  private resolveKeyColumns(table: TableDetails): { columns: string[]; isExact: boolean } {
+    const pkCols = table.columns.filter((c) => c.isPrimaryKey).map((c) => c.name);
+    if (pkCols.length > 0) {
+      return { columns: pkCols, isExact: true };
+    }
+    const uniqueIdx = table.indexes.find((idx) => {
+      if (!idx.isUnique || idx.columns.length === 0) return false;
+      return idx.columns.every((ic) => {
+        const col = table.columns.find((c) => c.name === ic.columnName);
+        return col && !col.nullable;
+      });
+    });
+    if (uniqueIdx) {
+      return { columns: uniqueIdx.columns.map((c) => c.columnName), isExact: true };
+    }
+    return { columns: table.columns.map((c) => c.name), isExact: false };
+  }
+
+  buildMutations(table: TableDetails, changeset: GridChangeset): ChangesetPreview {
+    const target = `${this.quoteIdentifier(changeset.database)}.${this.quoteIdentifier(changeset.table)}`;
+    const statements: ParameterizedStatement[] = [];
+    const warnings: string[] = [];
+    const { columns: keyColumns, isExact } = this.resolveKeyColumns(table);
+
+    if (!isExact && (changeset.updates.length > 0 || changeset.deletes.length > 0)) {
+      warnings.push(
+        `Table "${changeset.table}" has no primary or non-null unique key; UPDATE/DELETE uses full-row matching with LIMIT 1.`
+      );
+    }
+
+    const buildWhereClause = (key: Record<string, CellValue>) => {
+      const sqlParts: string[] = [];
+      const previewParts: string[] = [];
+      const params: unknown[] = [];
+
+      for (const colName of keyColumns) {
+        if (!(colName in key)) continue;
+        const val = key[colName];
+        const qCol = this.quoteIdentifier(colName);
+        if (!val || val.kind === 'null') {
+          sqlParts.push(`${qCol} IS NULL`);
+          previewParts.push(`${qCol} IS NULL`);
+        } else {
+          sqlParts.push(`${qCol} = ?`);
+          previewParts.push(`${qCol} = ${this.formatLiteral(val)}`);
+          params.push(this.cellToParam(val));
+        }
+      }
+      return { sqlParts, previewParts, params };
+    };
+
+    for (const del of changeset.deletes) {
+      const { sqlParts, previewParts, params } = buildWhereClause(del.key);
+      if (sqlParts.length === 0) continue;
+      const limitClause = isExact ? '' : ' LIMIT 1';
+      statements.push({
+        sql: `DELETE FROM ${target} WHERE ${sqlParts.join(' AND ')}${limitClause}`,
+        params,
+        previewSql: `DELETE FROM ${target} WHERE ${previewParts.join(' AND ')}${limitClause};`,
+      });
+    }
+
+    for (const upd of changeset.updates) {
+      const changedEntries = Object.entries(upd.changes);
+      if (changedEntries.length === 0) continue;
+      const { sqlParts, previewParts, params: whereParams } = buildWhereClause(upd.key);
+      if (sqlParts.length === 0) continue;
+
+      const setSql: string[] = [];
+      const setPreview: string[] = [];
+      const setParams: unknown[] = [];
+      for (const [colName, val] of changedEntries) {
+        const qCol = this.quoteIdentifier(colName);
+        setSql.push(`${qCol} = ?`);
+        setPreview.push(`${qCol} = ${this.formatLiteral(val)}`);
+        setParams.push(this.cellToParam(val));
+      }
+
+      const limitClause = isExact ? '' : ' LIMIT 1';
+      statements.push({
+        sql: `UPDATE ${target} SET ${setSql.join(', ')} WHERE ${sqlParts.join(' AND ')}${limitClause}`,
+        params: [...setParams, ...whereParams],
+        previewSql: `UPDATE ${target} SET ${setPreview.join(', ')} WHERE ${previewParts.join(' AND ')}${limitClause};`,
+      });
+    }
+
+    for (const ins of changeset.inserts) {
+      const entries = Object.entries(ins.values);
+      if (entries.length === 0) continue;
+      const cols = entries.map(([name]) => this.quoteIdentifier(name));
+      const placeholders = entries.map(() => '?');
+      const previewVals = entries.map(([, val]) => this.formatLiteral(val));
+      const params = entries.map(([, val]) => this.cellToParam(val));
+
+      statements.push({
+        sql: `INSERT INTO ${target} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
+        params,
+        previewSql: `INSERT INTO ${target} (${cols.join(', ')}) VALUES (${previewVals.join(', ')});`,
+      });
+    }
+
+    return { statements, warnings };
   }
 
   formatLiteral(value: CellValue): string {

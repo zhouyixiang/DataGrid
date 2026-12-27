@@ -1,15 +1,19 @@
 import type {
   CellValue,
+  ChangesetPreview,
   ConnectionConfig,
   ConnectionSecretUpdates,
   ConnectionTestResult,
   DriverDescriptor,
   ExportOptions,
   ExportScope,
+  GridChangeset,
   QueryColumn,
   QueryExecutionLogEntry,
+  QueryResult,
   ResultTabData,
   SavedSecretFlags,
+  TableDetails,
 } from './models.js';
 
 export interface RpcRequestMessage {
@@ -154,6 +158,78 @@ export type ResultsRpcMap = {
     result: void;
   };
   'results/clearLogs': {
+    params: undefined;
+    result: void;
+  };
+};
+
+export interface TableInitialData {
+  connectionId: string;
+  connectionName: string;
+  readOnly: boolean;
+  details: TableDetails;
+  ddl: string;
+  pageSize: number;
+  page: QueryResult;
+  pageIndex: number;
+  where: string;
+  orderBy: string;
+}
+
+export interface TableLoadPageRequest {
+  where: string;
+  orderBy: string;
+  limit: number;
+  offset: number;
+}
+
+export interface TableExportRequest {
+  columns: QueryColumn[];
+  rows: CellValue[][];
+  scope: ExportScope;
+  where: string;
+  orderBy: string;
+  options: ExportOptions;
+}
+
+export type TableEditorRpcMap = {
+  'table/getInitialData': {
+    params: undefined;
+    result: TableInitialData;
+  };
+  'table/loadPage': {
+    params: TableLoadPageRequest;
+    result: { page: QueryResult };
+  };
+  'table/refreshStructure': {
+    params: undefined;
+    result: { details: TableDetails; ddl: string };
+  };
+  'table/previewChanges': {
+    params: { changeset: GridChangeset };
+    result: ChangesetPreview;
+  };
+  'table/submitChanges': {
+    params: { changeset: GridChangeset };
+    result: { ok: boolean; executedStatements: number; affectedRows: number };
+  };
+  'table/copyFormatted': {
+    params: ResultsCopyRequest;
+    result: { ok: boolean; bytes: number };
+  };
+  'table/exportToFile': {
+    params: TableExportRequest;
+    result: ExportFileResult;
+  };
+  'table/openForeignKeyTarget': {
+    params: { database: string; table: string };
+    result: void;
+  };
+  'table/openDdlInConsole': {
+    params: undefined;
+    result: void;
+  };
+  'table/copyDdl': {
     params: undefined;
     result: void;
   };

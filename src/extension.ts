@@ -16,6 +16,7 @@ import {
 } from './ui/explorerProvider.js';
 import { ResultsViewProvider } from './ui/resultsView.js';
 import { StatusBarController } from './ui/statusBar.js';
+import { TableEditorPanel } from './ui/tableEditorPanel.js';
 
 let activeManager: ConnectionManager | undefined;
 
@@ -181,6 +182,20 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('datagrid.refresh', (node?: ExplorerNode) => {
       explorerProvider.refresh(node);
+    }),
+
+    vscode.commands.registerCommand('datagrid.openTable', (node?: ExplorerNode) => {
+      if (node?.kind !== 'table') {
+        return;
+      }
+      TableEditorPanel.open(
+        context.extensionUri,
+        connectionManager,
+        registry,
+        node.connectionId,
+        node.table.database,
+        node.table.name
+      );
     }),
 
     vscode.commands.registerCommand('datagrid.showDDL', async (node?: ExplorerNode) => {

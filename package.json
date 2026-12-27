@@ -139,6 +139,11 @@
         "command": "datagrid.rollbackTransaction",
         "title": "DataGrid: Rollback Transaction",
         "icon": "$(discard)"
+      },
+      {
+        "command": "datagrid.openTable",
+        "title": "DataGrid: Open Table",
+        "icon": "$(table)"
       }
     ],
     "keybindings": [
@@ -245,6 +250,11 @@
           "command": "datagrid.refresh",
           "when": "view == datagrid.explorer && viewItem == database",
           "group": "1_database@2"
+        },
+        {
+          "command": "datagrid.openTable",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "0_open@1"
         },
         {
           "command": "datagrid.showDDL",

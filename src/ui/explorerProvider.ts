@@ -221,6 +221,11 @@ export class DatabaseExplorerProvider implements vscode.TreeDataProvider<Explore
         );
         item.contextValue = 'table';
         item.iconPath = new vscode.ThemeIcon('table');
+        item.command = {
+          command: 'datagrid.openTable',
+          title: 'Open Table',
+          arguments: [node],
+        };
         const parts: string[] = [];
         if (node.table.engine) {
           parts.push(node.table.engine);

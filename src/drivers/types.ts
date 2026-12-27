@@ -1,10 +1,13 @@
 import type {
   CanonicalType,
   CellValue,
+  ChangesetPreview,
   ConnectionTestResult,
   DatabaseNode,
   DbObjectRef,
   DriverDescriptor,
+  GridChangeset,
+  QueryColumn,
   QueryResult,
   ResolvedConnectionConfig,
   RoutineNode,
@@ -43,11 +46,23 @@ export interface ISqlDialect {
   splitStatements(sql: string): SqlStatementSpan[];
   mapColumnType(nativeType: string): CanonicalType;
   buildSelectQuery(req: TableDataRequest): { sql: string; params: unknown[] };
+  buildMutations(table: TableDetails, changeset: GridChangeset): ChangesetPreview;
   formatLiteral(value: CellValue): string;
+}
+
+export interface StreamQueryMeta {
+  columns: QueryColumn[];
 }
 
 export interface IDbSession {
   execute(sql: string, params?: unknown[], options?: ExecuteOptions): Promise<QueryResult>;
+  streamQuery(
+    sql: string,
+    params: unknown[],
+    batchSize: number,
+    onBatch: (rows: CellValue[][], meta: StreamQueryMeta) => Promise<void>,
+    signal?: AbortSignal
+  ): Promise<number>;
   cancelCurrentQuery(): Promise<void>;
   useDatabase(database: string): Promise<void>;
   beginTransaction(): Promise<void>;

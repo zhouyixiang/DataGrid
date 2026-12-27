@@ -24,6 +24,7 @@ import type {
   ExecuteOptions,
   IDatabaseDriver,
   IDbSession,
+  StreamQueryMeta,
 } from '../types.js';
 import { MySqlDialect } from './mysqlDialect.js';
 import { createMysqlTypeCast, mapMysqlNativeType, type MysqlTypeCastField } from './mysqlTypes.js';
@@ -269,6 +270,112 @@ export class MySqlSession implements IDbSession {
       rowCount: allRows.length,
       durationMs,
     };
+  }
+
+  async streamQuery(
+    sql: string,
+    params: unknown[],
+    batchSize: number,
+    onBatch: (rows: CellValue[][], meta: StreamQueryMeta) => Promise<void>,
+    signal?: AbortSignal
+  ): Promise<number> {
+    const rawConn = (
+      this.connection as unknown as {
+        connection: {
+          query(opts: Record<string, unknown>): {
+            on(ev: string, fn: (...args: unknown[]) => void): unknown;
+            stream(opts?: Record<string, unknown>): NodeJS.ReadableStream;
+          };
+        };
+      }
+    ).connection;
+
+    const queryObj = rawConn.query({
+      sql,
+      values: params,
+      rowsAsArray: true,
+      typeCast: this.cast as unknown as (field: unknown, next: () => unknown) => unknown,
+    });
+
+    let columns: QueryColumn[] = [];
+    queryObj.on('fields', (fields: unknown) => {
+      const packets = (fields ?? []) as FieldPacket[];
+      columns = packets.map((f) => {
+        const mf = f as unknown as MysqlTypeCastField & { orgTable?: string; schema?: string };
+        const nativeType = mf.type ?? 'unknown';
+        return {
+          name: f.name,
+          nativeType,
+          canonicalType: mapMysqlNativeType(nativeType),
+          table: mf.orgTable || f.table || undefined,
+          database: mf.schema || f.db || undefined,
+        };
+      });
+    });
+
+    const stream = queryObj.stream({ highWaterMark: Math.max(100, batchSize) });
+    let batch: CellValue[][] = [];
+    let total = 0;
+
+    return new Promise<number>((resolve, reject) => {
+      let failed = false;
+      const fail = (err: Error) => {
+        if (failed) return;
+        failed = true;
+        if ('destroy' in stream && typeof stream.destroy === 'function') {
+          stream.destroy();
+        }
+        reject(err);
+      };
+
+      const onAbort = () => {
+        void this.cancelCurrentQuery().catch(() => undefined);
+        fail(new Error('Operation cancelled.'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      stream.on('data', (chunk: unknown) => {
+        if (failed) return;
+        batch.push(chunk as CellValue[]);
+        if (batch.length >= batchSize) {
+          const toFlush = batch;
+          batch = [];
+          stream.pause();
+          total += toFlush.length;
+          void onBatch(toFlush, { columns })
+            .then(() => {
+              if (!failed) stream.resume();
+            })
+            .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+        }
+      });
+
+      stream.on('error', (err: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        fail(err instanceof Error ? err : new Error(String(err)));
+      });
+
+      stream.on('end', () => {
+        signal?.removeEventListener('abort', onAbort);
+        if (failed) return;
+        if (batch.length > 0) {
+          const toFlush = batch;
+          batch = [];
+          total += toFlush.length;
+          void onBatch(toFlush, { columns })
+            .then(() => resolve(total))
+            .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+        } else {
+          resolve(total);
+        }
+      });
+    });
   }
 
   async cancelCurrentQuery(): Promise<void> {

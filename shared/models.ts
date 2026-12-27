@@ -284,3 +284,40 @@ export interface ResultTabData {
   error?: string;
   executedAt: string;
 }
+
+export type RowKey = Record<string, CellValue>;
+
+export interface RowUpdate {
+  rowIndex: number;
+  key: RowKey;
+  changes: Record<string, CellValue>;
+}
+
+export interface RowInsert {
+  tempId: string;
+  values: Record<string, CellValue>;
+}
+
+export interface RowDelete {
+  rowIndex: number;
+  key: RowKey;
+}
+
+export interface GridChangeset {
+  database: string;
+  table: string;
+  updates: RowUpdate[];
+  inserts: RowInsert[];
+  deletes: RowDelete[];
+}
+
+export interface ParameterizedStatement {
+  sql: string;
+  params: unknown[];
+  previewSql: string;
+}
+
+export interface ChangesetPreview {
+  statements: ParameterizedStatement[];
+  warnings: string[];
+}

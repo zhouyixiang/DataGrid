@@ -268,6 +268,14 @@ export function ResultsPanel() {
                         {tab().connectionName}
                         {tab().database ? ` / ${tab().database}` : ''} ·{' '}
                         {tab().result!.durationMs} ms
+                        <Show when={tab().appliedLimit !== undefined}>
+                          {' · '}
+                          <span class={tab().hasMoreRows ? 'dg-status-cancelled' : ''}>
+                            {tab().hasMoreRows
+                              ? `Limited to ${tab().appliedLimit} rows (more available)`
+                              : `Limit: ${tab().appliedLimit}`}
+                          </span>
+                        </Show>
                       </span>
                     )}
                   />

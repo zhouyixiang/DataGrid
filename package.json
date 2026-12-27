@@ -236,6 +236,11 @@
       {
         "command": "datagrid.runStatementAtOffset",
         "title": "DataGrid: Run Statement"
+      },
+      {
+        "command": "datagrid.setConsoleLimit",
+        "title": "DataGrid: Set Console Row Limit",
+        "icon": "$(filter)"
       }
     ],
     "keybindings": [
@@ -479,6 +484,13 @@
           "minimum": 10,
           "maximum": 10000,
           "description": "Default number of rows fetched per page in the Table Data Editor."
+        },
+        "datagrid.consoleDefaultLimit": {
+          "type": "number",
+          "default": 500,
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Default row limit applied to SELECT queries without an explicit LIMIT in Query Consoles (0 to disable)."
         },
         "datagrid.mysql.mysqldumpPath": {
           "type": "string",

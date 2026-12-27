@@ -46,7 +46,7 @@ describe('mysqlTypes', () => {
 
     it('returns null envelope for NULL values', () => {
       expect(cast(makeField({ type: 'LONGLONG', value: null }), noop)).toEqual({ kind: 'null' });
-      expect(cast(makeField({ type: 'BLOB', buf: null }), noop)).toEqual({ kind: 'null' });
+      expect(cast(makeField({ type: 'BLOB', buf: null }), () => null)).toEqual({ kind: 'null' });
     });
 
     it('preserves 64-bit BIGINT and DECIMAL values as exact strings', () => {
@@ -68,32 +68,46 @@ describe('mysqlTypes', () => {
       });
     });
 
-    it('casts JSON and regular text accurately', () => {
+    it('casts JSON and regular/CJK text accurately via next()', () => {
       expect(cast(makeField({ type: 'JSON', value: '{"a":1}' }), noop)).toEqual({
         kind: 'json',
         value: '{"a":1}',
       });
-      expect(cast(makeField({ type: 'VAR_STRING', value: 'hello' }), noop)).toEqual({
+      expect(cast(makeField({ type: 'VAR_STRING' }), () => 'hello')).toEqual({
         kind: 'text',
         value: 'hello',
       });
+      const cjk = '为啥两个月的时候皮肤颜色是正常的呢';
+      expect(cast(makeField({ type: 'BLOB' }), () => cjk)).toEqual({
+        kind: 'text',
+        value: cjk,
+      });
+      expect(cast(makeField({ type: 'TINY_BLOB' }), () => cjk)).toEqual({
+        kind: 'text',
+        value: cjk,
+      });
     });
 
-    it('truncates BLOB/BINARY previews to maxPreviewBytes while reporting full byteLength', () => {
+    it('truncates genuine binary Buffers returned by next() while reporting full byteLength', () => {
       const raw = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
-      expect(cast(makeField({ type: 'BLOB', buf: raw }), noop)).toEqual({
+      expect(cast(makeField({ type: 'BLOB' }), () => raw)).toEqual({
         kind: 'binary',
         previewHex: 'DEADBEEF',
         byteLength: 6,
       });
-    });
-
-    it('treats binary-collation VAR_STRING (charsetNr 63) as binary', () => {
-      const raw = Buffer.from([0xca, 0xfe]);
-      expect(cast(makeField({ type: 'VAR_STRING', charsetNr: 63, buf: raw }), noop)).toEqual({
+      expect(cast(makeField({ type: 'VAR_STRING' }), () => Buffer.from([0xca, 0xfe]))).toEqual({
         kind: 'binary',
         previewHex: 'CAFE',
         byteLength: 2,
+      });
+    });
+
+    it('reads BIT fields as binary preview buffers', () => {
+      const raw = Buffer.from([0x01]);
+      expect(cast(makeField({ type: 'BIT', buf: raw }), noop)).toEqual({
+        kind: 'binary',
+        previewHex: '01',
+        byteLength: 1,
       });
     });
 

@@ -10,6 +10,7 @@ export interface ConsoleBinding {
   database?: string;
   txMode: TransactionMode;
   inTransaction: boolean;
+  rowLimit?: number;
 }
 
 export interface ConsoleFileEntry {
@@ -73,15 +74,15 @@ export class ConsoleManager {
 
   private loadPersistedBindings(): void {
     if (!this.storage) return;
-    const raw = this.storage.get<Record<string, { connectionId: string; database?: string }>>(
-      BINDINGS_STORAGE_KEY,
-      {}
-    );
+    const raw = this.storage.get<
+      Record<string, { connectionId: string; database?: string; rowLimit?: number }>
+    >(BINDINGS_STORAGE_KEY, {});
     for (const [uri, val] of Object.entries(raw)) {
       if (val?.connectionId) {
         this.bindings.set(uri, {
           connectionId: val.connectionId,
           database: val.database,
+          rowLimit: val.rowLimit,
           txMode: 'auto',
           inTransaction: false,
         });
@@ -91,9 +92,9 @@ export class ConsoleManager {
 
   private persistBindings(): void {
     if (!this.storage) return;
-    const obj: Record<string, { connectionId: string; database?: string }> = {};
+    const obj: Record<string, { connectionId: string; database?: string; rowLimit?: number }> = {};
     for (const [uri, b] of this.bindings.entries()) {
-      obj[uri] = { connectionId: b.connectionId, database: b.database };
+      obj[uri] = { connectionId: b.connectionId, database: b.database, rowLimit: b.rowLimit };
     }
     void this.storage.update(BINDINGS_STORAGE_KEY, obj);
   }

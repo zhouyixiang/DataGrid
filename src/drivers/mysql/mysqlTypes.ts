@@ -7,6 +7,7 @@ export interface MysqlTypeCastField {
   table?: string;
   name: string;
   charsetNr?: number;
+  characterSet?: number;
   string(encoding?: BufferEncoding): string | null;
   buffer(): Buffer | null;
   geometry(): unknown;
@@ -52,7 +53,7 @@ export const MYSQL_TYPE_CODE_NAMES: Record<number, string> = {
 
 /**
  * Resolves a mysql2 `FieldPacket.type` (which may be a numeric protocol code or a string)
- * into a human-readable MySQL type name, refining binary vs text via `charsetNr`.
+ * into a human-readable MySQL type name, refining binary vs text via `charsetNr` / `characterSet`.
  */
 export function resolveMysqlFieldTypeName(
   rawType: string | number | undefined,
@@ -70,11 +71,12 @@ export function resolveMysqlFieldTypeName(
   const upper = name.toUpperCase();
   const isBinary = charsetNr === BINARY_CHARSET_NR;
 
-  if (upper === 'BLOB' || upper === 'TINY_BLOB') {
-    if (upper === 'TINY_BLOB') return isBinary ? 'TINYBLOB' : 'TINYTEXT';
+  if (upper === 'BLOB') {
     return isBinary ? 'BLOB' : 'TEXT';
   }
-  if (upper === 'TINYBLOB') return isBinary ? 'TINYBLOB' : 'TINYTEXT';
+  if (upper === 'TINY_BLOB' || upper === 'TINYBLOB') {
+    return isBinary ? 'TINYBLOB' : 'TINYTEXT';
+  }
   if (upper === 'MEDIUM_BLOB' || upper === 'MEDIUMBLOB') {
     return isBinary ? 'MEDIUMBLOB' : 'MEDIUMTEXT';
   }
@@ -184,33 +186,21 @@ function toBinaryPreview(buf: Buffer, maxPreviewBytes: number): CellValue {
  * Creates a mysql2 `typeCast` function that returns precision-safe `CellValue`
  * envelopes directly, preventing JS `Number` truncation of 64-bit BIGINT/DECIMAL
  * and preventing JS `Date` timezone drift on DATE/DATETIME/TIMESTAMP values.
+ *
+ * For text/blob wire types (`BLOB`, `TINY_BLOB`, `MEDIUM_BLOB`, `LONG_BLOB`,
+ * `VAR_STRING`, `STRING`, etc.), mysql2's `typeCast` wrapper does not expose
+ * `charsetNr`/`characterSet`, so we delegate to `next()` which already decodes
+ * text columns using the field's true charset (preserving UTF-8/CJK text) and
+ * only returns a `Buffer` for genuine binary columns (charset 63).
  */
 export function createMysqlTypeCast(maxPreviewBytes = 256) {
-  return (field: MysqlTypeCastField, _next: () => unknown): CellValue => {
+  return (field: MysqlTypeCastField, next: () => unknown): CellValue => {
     const fieldType =
       typeof field.type === 'number'
         ? (MYSQL_TYPE_CODE_NAMES[field.type] ?? '').toUpperCase()
         : String(field.type ?? '').toUpperCase();
 
-    // Check binary / blob / bit / binary-collation strings first
-    if (
-      fieldType === 'BIT' ||
-      fieldType === 'BLOB' ||
-      fieldType === 'TINY_BLOB' ||
-      fieldType === 'TINYBLOB' ||
-      fieldType === 'MEDIUM_BLOB' ||
-      fieldType === 'MEDIUMBLOB' ||
-      fieldType === 'LONG_BLOB' ||
-      fieldType === 'LONGBLOB' ||
-      fieldType === 'GEOMETRY' ||
-      fieldType === 'BINARY' ||
-      fieldType === 'VARBINARY' ||
-      ((fieldType === 'STRING' ||
-        fieldType === 'VAR_STRING' ||
-        fieldType === 'CHAR' ||
-        fieldType === 'VARCHAR') &&
-        field.charsetNr === BINARY_CHARSET_NR)
-    ) {
+    if (fieldType === 'BIT' || fieldType === 'GEOMETRY') {
       const buf = field.buffer();
       if (buf === null) {
         return { kind: 'null' };
@@ -218,19 +208,18 @@ export function createMysqlTypeCast(maxPreviewBytes = 256) {
       return toBinaryPreview(buf, maxPreviewBytes);
     }
 
-    const str = field.string('utf8');
-    if (str === null) {
-      return { kind: 'null' };
-    }
-
     switch (fieldType) {
       case 'LONGLONG':
-      case 'BIGINT':
-        return { kind: 'bigint', value: str };
+      case 'BIGINT': {
+        const str = field.string('utf8');
+        return str === null ? { kind: 'null' } : { kind: 'bigint', value: str };
+      }
 
       case 'DECIMAL':
-      case 'NEWDECIMAL':
-        return { kind: 'decimal', value: str };
+      case 'NEWDECIMAL': {
+        const str = field.string('utf8');
+        return str === null ? { kind: 'null' } : { kind: 'decimal', value: str };
+      }
 
       case 'TINY':
       case 'TINYINT':
@@ -242,21 +231,37 @@ export function createMysqlTypeCast(maxPreviewBytes = 256) {
       case 'INT':
       case 'FLOAT':
       case 'DOUBLE':
-      case 'YEAR':
-        return { kind: 'number', value: str };
+      case 'YEAR': {
+        const str = field.string('utf8');
+        return str === null ? { kind: 'null' } : { kind: 'number', value: str };
+      }
 
       case 'DATE':
       case 'NEWDATE':
       case 'DATETIME':
       case 'TIMESTAMP':
-      case 'TIME':
-        return { kind: 'datetime', value: str };
+      case 'TIME': {
+        const str = field.string('utf8');
+        return str === null ? { kind: 'null' } : { kind: 'datetime', value: str };
+      }
 
-      case 'JSON':
-        return { kind: 'json', value: str };
+      case 'JSON': {
+        const str = field.string('utf8');
+        return str === null ? { kind: 'null' } : { kind: 'json', value: str };
+      }
 
-      default:
-        return { kind: 'text', value: str };
+      default: {
+        // Delegate to mysql2's built-in parser so it uses the real field characterSet:
+        // returns decoded string (UTF-8 / CJK / etc.) for TEXT/VARCHAR and Buffer for true BLOB/BINARY.
+        const val = next();
+        if (val === null || val === undefined) {
+          return { kind: 'null' };
+        }
+        if (Buffer.isBuffer(val)) {
+          return toBinaryPreview(val, maxPreviewBytes);
+        }
+        return { kind: 'text', value: String(val) };
+      }
     }
   };
 }

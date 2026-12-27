@@ -22,6 +22,7 @@ export interface DataGridProps {
   columns: QueryColumn[];
   columnDetails?: ColumnInfo[];
   rows: CellValue[][];
+  rowOffset?: number;
   pageKey?: number | string;
   defaultTableName?: string;
   allowFullExport?: boolean;
@@ -221,7 +222,8 @@ export function DataGrid(props: DataGridProps) {
       return custom;
     }
     const nameLen = props.columns[idx]?.name.length ?? 10;
-    return Math.min(Math.max(nameLen * 9 + 38, 100), 260);
+    const typeLen = (headerDetailForCol(idx)?.nativeType ?? props.columns[idx]?.nativeType ?? '').length;
+    return Math.min(Math.max((nameLen + typeLen * 0.75) * 8 + 42, 120), 280);
   };
 
   // Ordered row indices (client-side 3-state sort: ASC -> DESC -> unsorted)
@@ -812,7 +814,10 @@ export function DataGrid(props: DataGridProps) {
 
         <div class="dg-toolbar-spacer" />
         <span class="dg-meta" role="status">
-          {statusNotice() || `${props.rows.length} rows × ${props.columns.length} cols`}
+          {statusNotice() ||
+            ((props.rowOffset ?? 0) > 0 && props.rows.length > 0
+              ? `Rows ${(props.rowOffset ?? 0) + 1}–${(props.rowOffset ?? 0) + props.rows.length} (${props.rows.length} rows × ${props.columns.length} cols)`
+              : `${props.rows.length} rows × ${props.columns.length} cols`)}
         </span>
       </div>
 
@@ -882,7 +887,7 @@ export function DataGrid(props: DataGridProps) {
                         when={!rotated()}
                         fallback={
                           <span class="dg-sort-btn" style={{ cursor: 'default' }}>
-                            Row {origRowIdx() + 1}
+                            Row {(props.rowOffset ?? 0) + origRowIdx() + 1}
                           </span>
                         }
                       >
@@ -892,7 +897,12 @@ export function DataGrid(props: DataGridProps) {
                           aria-description="Sortable"
                           onClick={() => handleSort(vCol.index)}
                         >
-                          <span class="dg-sort-col-name">{colInfo()?.name}</span>
+                          <span class="dg-sort-col-label">
+                            <span class="dg-sort-col-name">{colInfo()?.name}</span>
+                            <span class="dg-col-type">
+                              {headerDetailForCol(vCol.index)?.nativeType ?? colInfo()?.nativeType}
+                            </span>
+                          </span>
                           <Show
                             when={isSorted()}
                             fallback={
@@ -940,7 +950,10 @@ export function DataGrid(props: DataGridProps) {
                         }
                       }}
                     >
-                      <Show when={rotated()} fallback={origRowForNormal() + 1}>
+                      <Show
+                        when={rotated()}
+                        fallback={(props.rowOffset ?? 0) + origRowForNormal() + 1}
+                      >
                         <span>{colInfoForRot()?.name}</span>
                       </Show>
                     </div>

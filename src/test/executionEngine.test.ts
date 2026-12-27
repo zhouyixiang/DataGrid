@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { findStatementAtOffset } from '../core/consoleManager.js';
 import type { StorageLike } from '../core/connectionManager.js';
-import { detectDangerousStatement, isMutatingStatement } from '../core/executionEngine.js';
+import {
+  applyDefaultLimit,
+  detectDangerousStatement,
+  isMutatingStatement,
+} from '../core/executionEngine.js';
 import { QueryHistoryStore } from '../core/queryHistory.js';
 import { MySqlDialect } from '../drivers/mysql/mysqlDialect.js';
 
@@ -36,9 +40,7 @@ describe('executionEngine helpers', () => {
     expect(detectDangerousStatement('UPDATE users SET active = 0 WHERE id = 1').dangerous).toBe(
       false
     );
-    expect(
-      detectDangerousStatement("DELETE FROM users /* WHERE id = 1 */").dangerous
-    ).toBe(true);
+    expect(detectDangerousStatement('DELETE FROM users /* WHERE id = 1 */').dangerous).toBe(true);
   });
 
   it('identifies mutating statements', () => {
@@ -75,5 +77,32 @@ describe('executionEngine helpers', () => {
     expect(store.list('invoices').map((e) => e.id)).toEqual(['2']);
     await store.clear();
     expect(store.list()).toEqual([]);
+  });
+
+  it('applies default LIMIT only to top-level SELECT/WITH queries without existing LIMIT', () => {
+    expect(applyDefaultLimit('SELECT * FROM users;', 500)).toEqual({
+      sql: 'SELECT * FROM users LIMIT 501',
+      limitApplied: true,
+      fetchLimit: 500,
+    });
+    expect(applyDefaultLimit('SELECT * FROM users LIMIT 10', 500)).toEqual({
+      sql: 'SELECT * FROM users LIMIT 10',
+      limitApplied: false,
+    });
+    // Subquery LIMIT must NOT suppress outer LIMIT
+    expect(applyDefaultLimit('SELECT * FROM (SELECT * FROM users LIMIT 5) t', 500)).toEqual({
+      sql: 'SELECT * FROM (SELECT * FROM users LIMIT 5) t LIMIT 501',
+      limitApplied: true,
+      fetchLimit: 500,
+    });
+    expect(applyDefaultLimit('WITH cte AS (SELECT 1) SELECT * FROM cte', 100)).toEqual({
+      sql: 'WITH cte AS (SELECT 1) SELECT * FROM cte LIMIT 101',
+      limitApplied: true,
+      fetchLimit: 100,
+    });
+    expect(applyDefaultLimit('SELECT * FROM users FOR UPDATE', 500).limitApplied).toBe(false);
+    expect(applyDefaultLimit('SHOW TABLES', 500).limitApplied).toBe(false);
+    expect(applyDefaultLimit('INSERT INTO users VALUES (1)', 500).limitApplied).toBe(false);
+    expect(applyDefaultLimit('SELECT * FROM users', 0).limitApplied).toBe(false);
   });
 });

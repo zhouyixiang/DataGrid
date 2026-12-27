@@ -55,7 +55,19 @@ export class SqlConsoleCodeLensProvider implements vscode.CodeLensProvider {
             : '$(sync) TX: Auto',
         tooltip: 'Toggle Auto-Commit vs Manual transaction mode',
         command: 'datagrid.toggleTransactionMode',
-      })
+      }),
+      (() => {
+        const defaultLimit =
+          vscode.workspace.getConfiguration('datagrid').get<number>('consoleDefaultLimit', 500) ??
+          500;
+        const effectiveLimit =
+          binding?.rowLimit !== undefined ? binding.rowLimit : defaultLimit;
+        return new vscode.CodeLens(topRange, {
+          title: effectiveLimit > 0 ? `$(filter) Limit: ${effectiveLimit}` : '$(filter) Limit: Off',
+          tooltip: 'Set default row limit for SELECT queries without an explicit LIMIT',
+          command: 'datagrid.setConsoleLimit',
+        });
+      })()
     );
 
     const driver = this.registry.get(conn?.driver ?? 'mysql');

@@ -48,6 +48,15 @@ async function fetchObjectDDL(
   return { name: `${ref.database}.${ref.name}`, ddl };
 }
 
+function flashExecutedRange(editor: vscode.TextEditor, range: vscode.Range): void {
+  const decoration = vscode.window.createTextEditorDecorationType({
+    backgroundColor: 'rgba(14, 99, 156, 0.28)',
+    isWholeLine: false,
+  });
+  editor.setDecorations(decoration, [range]);
+  setTimeout(() => decoration.dispose(), 280);
+}
+
 async function confirmAndRunStatements(
   connectionManager: ConnectionManager,
   consoleManager: ConsoleManager,
@@ -97,8 +106,10 @@ async function confirmAndRunStatements(
     consoleManager.update(uri, { inTransaction: true });
   }
 
+  const defaultLimit =
+    vscode.workspace.getConfiguration('datagrid').get<number>('consoleDefaultLimit', 500) ?? 500;
   await resultsView.reveal();
-  await engine.executeStatements(binding, statements);
+  await engine.executeStatements(binding, statements, defaultLimit);
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -748,17 +759,30 @@ export function activate(context: vscode.ExtensionContext): void {
       const conn = connectionManager.getConnection(binding.connectionId);
       const dialect = registry.get(conn?.driver ?? 'mysql').dialect;
 
-      let sqlToRun: string | undefined;
+      let statements: string[] = [];
+      let flashRange: vscode.Range | undefined;
       if (!editor.selection.isEmpty) {
-        sqlToRun = editor.document.getText(editor.selection).trim();
+        const selectedText = editor.document.getText(editor.selection);
+        const spans = dialect.splitStatements(selectedText);
+        statements = spans.length > 0 ? spans.map((s) => s.sql) : [selectedText.trim()].filter(Boolean);
+        flashRange = new vscode.Range(editor.selection.start, editor.selection.end);
       } else {
         const offset = editor.document.offsetAt(editor.selection.active);
         const span = findStatementAtOffset(dialect, editor.document.getText(), offset);
-        sqlToRun = span?.sql;
+        if (span) {
+          statements = [span.sql];
+          flashRange = new vscode.Range(
+            editor.document.positionAt(span.startOffset),
+            editor.document.positionAt(span.endOffset)
+          );
+        }
       }
-      if (!sqlToRun) {
+      if (statements.length === 0) {
         void vscode.window.showInformationMessage('DataGrid: No SQL statement found at cursor.');
         return;
+      }
+      if (flashRange) {
+        flashExecutedRange(editor, flashRange);
       }
       try {
         await confirmAndRunStatements(
@@ -767,12 +791,34 @@ export function activate(context: vscode.ExtensionContext): void {
           executionEngine,
           resultsView,
           editor,
-          [sqlToRun]
+          statements
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         void vscode.window.showErrorMessage(`DataGrid: Execution failed — ${msg}`);
       }
+    }),
+
+    vscode.commands.registerCommand('datagrid.setConsoleLimit', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const picked = await vscode.window.showQuickPick(
+        [
+          { label: '100 rows', value: 100 },
+          { label: '500 rows', value: 500 },
+          { label: '1,000 rows', value: 1000 },
+          { label: '5,000 rows', value: 5000 },
+          { label: 'No Limit (0)', value: 0 },
+        ],
+        { placeHolder: 'Select default SELECT row limit for this console' }
+      );
+      if (!picked) return;
+      consoleManager.update(editor.document.uri.toString(), { rowLimit: picked.value });
+      void vscode.window.showInformationMessage(
+        picked.value > 0
+          ? `DataGrid: Console default limit set to ${picked.value} rows.`
+          : 'DataGrid: Console default limit disabled.'
+      );
     }),
 
     vscode.commands.registerCommand('datagrid.runAll', async () => {

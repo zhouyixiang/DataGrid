@@ -62,6 +62,7 @@ export function defaultExtensionForFormat(format: ExportFormat): string {
 }
 
 export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+  private view: vscode.WebviewView | undefined;
   private viewRpc: WebviewRpcHost | undefined;
   private readonly subscription: { dispose(): void };
   private readonly popoutRpcs = new Set<WebviewRpcHost>();
@@ -78,6 +79,7 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview')],
@@ -93,11 +95,16 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
       if (this.viewRpc === rpc) {
         this.viewRpc.dispose();
         this.viewRpc = undefined;
+        this.view = undefined;
       }
     });
   }
 
   async reveal(): Promise<void> {
+    if (this.view) {
+      this.view.show(true);
+      return;
+    }
     await vscode.commands.executeCommand('datagrid.resultsView.focus');
   }
 

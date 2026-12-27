@@ -251,6 +251,16 @@ body.dg-fullpage #app {
   background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
 }
 
+.dg-sort-col-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .dg-sort-col-name {
   overflow: hidden;
   text-overflow: ellipsis;

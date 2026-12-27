@@ -101,6 +101,106 @@ export function detectDangerousStatement(sql: string): { dangerous: boolean; rea
   return { dangerous: false };
 }
 
+/**
+ * Appends a default `LIMIT (defaultLimit + 1)` to top-level `SELECT` / `WITH` queries
+ * that do not already specify a top-level `LIMIT`, `INTO`, `FOR UPDATE`, `FOR SHARE`,
+ * `LOCK IN SHARE MODE`, or `PROCEDURE` clause.
+ * Subqueries containing `LIMIT` inside parentheses do not suppress the outer limit.
+ */
+export function applyDefaultLimit(
+  sql: string,
+  defaultLimit: number
+): { sql: string; limitApplied: boolean; fetchLimit?: number } {
+  if (!Number.isFinite(defaultLimit) || defaultLimit <= 0) {
+    return { sql, limitApplied: false };
+  }
+  const limit = Math.floor(defaultLimit);
+  const stripped = stripLeadingComments(sql);
+  if (!/^(?:SELECT|WITH)\b/i.test(stripped)) {
+    return { sql, limitApplied: false };
+  }
+
+  // Mask strings, comments, and parenthesized groups so we only inspect top-level keywords
+  let topLevel = '';
+  let i = 0;
+  let depth = 0;
+  const len = stripped.length;
+  while (i < len) {
+    const ch = stripped[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      if (depth === 0) topLevel += ' ';
+      i++;
+      while (i < len) {
+        if (stripped[i] === '\\' && quote !== '`') {
+          i += 2;
+          continue;
+        }
+        if (stripped[i] === quote) {
+          if (i + 1 < len && stripped[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (stripped.startsWith('--', i) && (i + 2 >= len || /\s/.test(stripped[i + 2]))) {
+      const nl = stripped.indexOf('\n', i + 2);
+      i = nl === -1 ? len : nl + 1;
+      if (depth === 0) topLevel += ' ';
+      continue;
+    }
+    if (ch === '#') {
+      const nl = stripped.indexOf('\n', i + 1);
+      i = nl === -1 ? len : nl + 1;
+      if (depth === 0) topLevel += ' ';
+      continue;
+    }
+    if (stripped.startsWith('/*', i)) {
+      const close = stripped.indexOf('*/', i + 2);
+      i = close === -1 ? len : close + 2;
+      if (depth === 0) topLevel += ' ';
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+    if (depth === 0) {
+      topLevel += ch;
+    }
+    i++;
+  }
+
+  if (
+    /\bLIMIT\b/i.test(topLevel) ||
+    /\bINTO\b/i.test(topLevel) ||
+    /\bFOR\s+UPDATE\b/i.test(topLevel) ||
+    /\bFOR\s+SHARE\b/i.test(topLevel) ||
+    /\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(topLevel) ||
+    /\bPROCEDURE\b/i.test(topLevel)
+  ) {
+    return { sql, limitApplied: false };
+  }
+
+  const withoutTrailingSemi = sql.trimEnd().replace(/;+\s*$/, '');
+  return {
+    sql: `${withoutTrailingSemi} LIMIT ${limit + 1}`,
+    limitApplied: true,
+    fetchLimit: limit,
+  };
+}
+
 export function isMutatingStatement(sql: string): boolean {
   const cleaned = stripLeadingComments(sql);
   const firstWord = cleaned.split(/\s+/)[0]?.toUpperCase() ?? '';
@@ -223,7 +323,8 @@ export class ExecutionEngine {
 
   async executeStatements(
     binding: ConsoleBinding,
-    statements: string[]
+    statements: string[],
+    defaultLimit = 500
   ): Promise<ResultTabData[]> {
     const conn = this.connectionManager.getConnection(binding.connectionId);
     if (!conn) {
@@ -235,6 +336,7 @@ export class ExecutionEngine {
       await session.useDatabase(binding.database);
     }
 
+    const effectiveLimit = binding.rowLimit !== undefined ? binding.rowLimit : defaultLimit;
     const created: ResultTabData[] = [];
     const reuseSingle = statements.length === 1;
 
@@ -244,6 +346,7 @@ export class ExecutionEngine {
         continue;
       }
 
+      const limited = applyDefaultLimit(sql, effectiveLimit);
       const startedAt = new Date().toISOString();
       const start = performance.now();
 
@@ -261,6 +364,8 @@ export class ExecutionEngine {
         tab.isRunning = true;
         tab.result = undefined;
         tab.error = undefined;
+        tab.appliedLimit = undefined;
+        tab.hasMoreRows = undefined;
         tab.executedAt = startedAt;
       } else {
         tab = {
@@ -282,9 +387,19 @@ export class ExecutionEngine {
       this.emit();
 
       try {
-        const result = await session.execute(sql);
+        const result = await session.execute(limited.sql);
         const durationMs = result.durationMs ?? Math.round((performance.now() - start) * 100) / 100;
         tab.isRunning = false;
+        if (limited.limitApplied && limited.fetchLimit !== undefined) {
+          tab.appliedLimit = limited.fetchLimit;
+          if (result.rows.length > limited.fetchLimit) {
+            result.rows = result.rows.slice(0, limited.fetchLimit);
+            result.rowCount = limited.fetchLimit;
+            tab.hasMoreRows = true;
+          } else {
+            tab.hasMoreRows = false;
+          }
+        }
         tab.result = result;
         this.cancelledTabIds.delete(tab.id);
 

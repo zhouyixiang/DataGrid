@@ -284,6 +284,8 @@ export interface ResultTabData {
   result?: QueryResult;
   error?: string;
   executedAt: string;
+  appliedLimit?: number;
+  hasMoreRows?: boolean;
 }
 
 export type RowKey = Record<string, CellValue>;

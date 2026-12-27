@@ -453,6 +453,7 @@ export function TableEditor() {
                 columns={columns()}
                 columnDetails={det().columns}
                 rows={displayRows()}
+                rowOffset={pageIndex() * pageSize()}
                 pageKey={pageIndex()}
                 defaultTableName={`${det().database}.${det().table}`}
                 allowFullExport={true}

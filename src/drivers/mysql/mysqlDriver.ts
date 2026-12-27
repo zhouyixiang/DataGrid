@@ -250,16 +250,18 @@ export class MySqlSession implements IDbSession {
       const mysqlField = f as unknown as {
         type?: string | number;
         columnType?: number;
+        characterSet?: number;
         charsetNr?: number;
         orgTable?: string;
         schema?: string;
       };
       const rawType = mysqlField.type ?? mysqlField.columnType;
-      const nativeType = resolveMysqlFieldTypeName(rawType, mysqlField.charsetNr);
+      const charsetNr = mysqlField.characterSet ?? mysqlField.charsetNr;
+      const nativeType = resolveMysqlFieldTypeName(rawType, charsetNr);
       return {
         name: f.name,
         nativeType,
-        canonicalType: mapMysqlNativeType(nativeType, mysqlField.charsetNr),
+        canonicalType: mapMysqlNativeType(nativeType, charsetNr),
         table: mysqlField.orgTable || f.table || undefined,
         database: mysqlField.schema || f.db || undefined,
       };
@@ -311,16 +313,18 @@ export class MySqlSession implements IDbSession {
         const mf = f as unknown as {
           type?: string | number;
           columnType?: number;
+          characterSet?: number;
           charsetNr?: number;
           orgTable?: string;
           schema?: string;
         };
         const rawType = mf.type ?? mf.columnType;
-        const nativeType = resolveMysqlFieldTypeName(rawType, mf.charsetNr);
+        const charsetNr = mf.characterSet ?? mf.charsetNr;
+        const nativeType = resolveMysqlFieldTypeName(rawType, charsetNr);
         return {
           name: f.name,
           nativeType,
-          canonicalType: mapMysqlNativeType(nativeType, mf.charsetNr),
+          canonicalType: mapMysqlNativeType(nativeType, charsetNr),
           table: mf.orgTable || f.table || undefined,
           database: mf.schema || f.db || undefined,
         };

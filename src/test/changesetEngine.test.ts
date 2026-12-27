@@ -193,6 +193,7 @@ describe('changesetEngine', () => {
       execute,
     } as unknown as IDbSession;
 
+    const events: Array<{ previewSql: string; status: string; affectedRows?: number; error?: string }> = [];
     await expect(
       commitChangeset(
         driver,
@@ -208,12 +209,24 @@ describe('changesetEngine', () => {
             { rowIndex: 1, key: { id: { kind: 'bigint', value: '2' } } },
           ],
         },
-        false
+        false,
+        (ev) => events.push(ev)
       )
     ).rejects.toThrow(/Constraint violation/);
 
     expect(beginTransaction).toHaveBeenCalledOnce();
     expect(rollback).toHaveBeenCalledOnce();
     expect(commit).not.toHaveBeenCalled();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      previewSql: 'DELETE FROM `app`.`users` WHERE `id` = 1;',
+      status: 'ok',
+      affectedRows: 1,
+    });
+    expect(events[1]).toMatchObject({
+      previewSql: 'DELETE FROM `app`.`users` WHERE `id` = 2;',
+      status: 'error',
+      error: 'Constraint violation',
+    });
   });
 });

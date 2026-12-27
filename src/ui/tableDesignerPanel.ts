@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { TableDesignDraft, TableDetails } from '../../shared/models.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
+import type { ExecutionEngine } from '../core/executionEngine.js';
 import type { MetadataCache } from '../core/metadataCache.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
@@ -18,6 +19,7 @@ export interface TableDesignerOptions {
   database: string;
   table?: string;
   onChanged: (database: string, table: string, oldTable?: string) => void;
+  executionEngine?: ExecutionEngine;
 }
 
 export class TableDesignerPanel {
@@ -217,9 +219,39 @@ export class TableDesignerPanel {
         }
 
         const session = await this.connectionManager.connect(this.opts.connectionId);
+        const execLogged = async (sql: string) => {
+          const startedAt = new Date().toISOString();
+          const start = performance.now();
+          try {
+            const res = await session.execute(sql);
+            this.opts.executionEngine?.recordLog({
+              connectionId: conn.id,
+              connectionName: conn.name,
+              database: this.opts.database,
+              sql,
+              startedAt,
+              durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+              affectedRows: res.affectedRows,
+              status: 'ok',
+            });
+          } catch (err) {
+            this.opts.executionEngine?.recordLog({
+              connectionId: conn.id,
+              connectionName: conn.name,
+              database: this.opts.database,
+              sql,
+              startedAt,
+              durationMs: Math.round((performance.now() - start) * 100) / 100,
+              status: 'error',
+              error: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          }
+        };
+
         if (this.opts.mode === 'create' || !this.originalDetails) {
           const sql = driver.dialect.buildCreateTableSql(draft);
-          await session.execute(sql);
+          await execLogged(sql);
           this.metadataCache.invalidate(this.opts.connectionId, this.opts.database);
           this.opts.onChanged(this.opts.database, draft.tableName.trim());
           void vscode.window.showInformationMessage(
@@ -235,7 +267,7 @@ export class TableDesignerPanel {
           return { ok: true };
         }
         for (const sql of stmts) {
-          await session.execute(sql);
+          await execLogged(sql);
         }
         const oldName = this.originalDetails.table;
         const newName = draft.tableName.trim();

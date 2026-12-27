@@ -4,8 +4,10 @@ import type { StorageLike } from '../core/connectionManager.js';
 import {
   applyDefaultLimit,
   detectDangerousStatement,
+  ExecutionEngine,
   isMutatingStatement,
 } from '../core/executionEngine.js';
+import type { ConnectionManager } from '../core/connectionManager.js';
 import { QueryHistoryStore } from '../core/queryHistory.js';
 import { MySqlDialect } from '../drivers/mysql/mysqlDialect.js';
 
@@ -104,5 +106,26 @@ describe('executionEngine helpers', () => {
     expect(applyDefaultLimit('SHOW TABLES', 500).limitApplied).toBe(false);
     expect(applyDefaultLimit('INSERT INTO users VALUES (1)', 500).limitApplied).toBe(false);
     expect(applyDefaultLimit('SELECT * FROM users', 0).limitApplied).toBe(false);
+  });
+
+  it('records external DML/DDL entries into both SQL log and QueryHistoryStore', () => {
+    const history = new QueryHistoryStore(createMemStorage());
+    const engine = new ExecutionEngine({} as ConnectionManager, history);
+
+    engine.recordLog({
+      connectionId: 'c1',
+      connectionName: 'Dev',
+      database: 'app',
+      sql: "UPDATE `app`.`users` SET `name` = 'Alice' WHERE `id` = 1;",
+      startedAt: '2026-12-27T14:00:00Z',
+      durationMs: 4.2,
+      affectedRows: 1,
+      status: 'ok',
+    });
+
+    expect(engine.getState().logs).toHaveLength(1);
+    expect(engine.getState().logs[0].sql).toContain('UPDATE `app`.`users`');
+    expect(history.list()).toHaveLength(1);
+    expect(history.list()[0].affectedRows).toBe(1);
   });
 });

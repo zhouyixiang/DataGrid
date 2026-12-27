@@ -309,6 +309,17 @@ export class ExecutionEngine {
     this.emit();
   }
 
+  recordLog(entry: Omit<QueryExecutionLogEntry, 'id'>): QueryExecutionLogEntry {
+    const fullEntry: QueryExecutionLogEntry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...entry,
+    };
+    this.logs = [fullEntry, ...this.logs].slice(0, 200);
+    void this.historyStore.add(fullEntry);
+    this.emit();
+    return fullEntry;
+  }
+
   async cancelTab(tabId: string): Promise<void> {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab || !tab.isRunning) {

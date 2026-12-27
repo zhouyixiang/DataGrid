@@ -13,6 +13,7 @@ import type {
 import { commitChangeset, previewChangeset } from '../core/changesetEngine.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
 import { exportStreamToFile, exportToFile, formatRowsToString } from '../core/dataExporter.js';
+import type { ExecutionEngine } from '../core/executionEngine.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
 import { defaultExtensionForFormat, exportFileFilters } from './resultsView.js';
@@ -36,7 +37,8 @@ export class TableEditorPanel {
     private readonly connectionId: string,
     private readonly database: string,
     private readonly table: string,
-    private readonly panelKey: string
+    private readonly panelKey: string,
+    private readonly executionEngine?: ExecutionEngine
   ) {
     this.panel = vscode.window.createWebviewPanel(
       'datagrid.tableEditor',
@@ -65,7 +67,8 @@ export class TableEditorPanel {
     registry: DriverRegistry,
     connectionId: string,
     database: string,
-    table: string
+    table: string,
+    executionEngine?: ExecutionEngine
   ): TableEditorPanel {
     const key = `${connectionId}::${database}::${table}`;
     const existing = TableEditorPanel.panels.get(key);
@@ -80,7 +83,8 @@ export class TableEditorPanel {
       connectionId,
       database,
       table,
-      key
+      key,
+      executionEngine
     );
     TableEditorPanel.panels.set(key, created);
     return created;
@@ -186,7 +190,26 @@ export class TableEditorPanel {
       const { conn, driver } = this.getDriver();
       const session = await this.connectionManager.connect(this.connectionId);
       const details = await this.ensureDetails();
-      const res = await commitChangeset(driver, session, details, changeset, conn.readOnly);
+      const res = await commitChangeset(
+        driver,
+        session,
+        details,
+        changeset,
+        conn.readOnly,
+        (event) => {
+          this.executionEngine?.recordLog({
+            connectionId: conn.id,
+            connectionName: conn.name,
+            database: this.database,
+            sql: event.previewSql,
+            startedAt: event.startedAt,
+            durationMs: event.durationMs,
+            affectedRows: event.affectedRows,
+            status: event.status,
+            error: event.error,
+          });
+        }
+      );
       return { ok: true, ...res };
     });
 
@@ -303,7 +326,8 @@ export class TableEditorPanel {
           this.registry,
           this.connectionId,
           database,
-          table
+          table,
+          this.executionEngine
         );
       }
     );

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { DatabaseSpec } from '../../shared/models.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
+import type { ExecutionEngine } from '../core/executionEngine.js';
 import type { MetadataCache } from '../core/metadataCache.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
@@ -17,6 +18,7 @@ export interface DatabaseDialogOptions {
   connectionId: string;
   database?: string;
   onChanged: () => void;
+  executionEngine?: ExecutionEngine;
 }
 
 const FALLBACK_CHARSETS = ['utf8mb4', 'utf8mb3', 'latin1', 'ascii', 'binary'];
@@ -163,7 +165,33 @@ export class DatabaseDialogPanel {
           ? driver.dialect.buildCreateDatabaseSql(spec)
           : driver.dialect.buildAlterDatabaseSql(spec);
       const session = await this.connectionManager.connect(this.opts.connectionId);
-      await session.execute(sql);
+      const startedAt = new Date().toISOString();
+      const start = performance.now();
+      try {
+        const res = await session.execute(sql);
+        this.opts.executionEngine?.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: spec.name,
+          sql,
+          startedAt,
+          durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+          affectedRows: res.affectedRows,
+          status: 'ok',
+        });
+      } catch (err) {
+        this.opts.executionEngine?.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: spec.name,
+          sql,
+          startedAt,
+          durationMs: Math.round((performance.now() - start) * 100) / 100,
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
       this.metadataCache.invalidate(this.opts.connectionId);
       this.opts.onChanged();
       void vscode.window.showInformationMessage(

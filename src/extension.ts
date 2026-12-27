@@ -332,7 +332,8 @@ export function activate(context: vscode.ExtensionContext): void {
           registry,
           activeId,
           picked.obj.database,
-          picked.obj.name
+          picked.obj.name,
+          executionEngine
         );
       } else {
         const session = await connectionManager.connect(activeId);
@@ -384,6 +385,7 @@ export function activate(context: vscode.ExtensionContext): void {
         mode: 'create',
         connectionId,
         onChanged: () => explorerProvider.refresh(),
+        executionEngine,
       });
     }),
 
@@ -394,6 +396,7 @@ export function activate(context: vscode.ExtensionContext): void {
         connectionId: node.connectionId,
         database: node.database,
         onChanged: () => explorerProvider.refresh(),
+        executionEngine,
       });
     }),
 
@@ -412,17 +415,38 @@ export function activate(context: vscode.ExtensionContext): void {
         'Drop Database'
       );
       if (choice !== 'Drop Database') return;
+      const sql = registry.get(conn.driver).dialect.buildDropDatabaseSql(node.database);
+      const startedAt = new Date().toISOString();
+      const start = performance.now();
       try {
         const session = await connectionManager.connect(node.connectionId);
-        const sql = registry.get(conn.driver).dialect.buildDropDatabaseSql(node.database);
-        await session.execute(sql);
+        const res = await session.execute(sql);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.database,
+          sql,
+          startedAt,
+          durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+          affectedRows: res.affectedRows,
+          status: 'ok',
+        });
         metadataCache.invalidate(node.connectionId);
         explorerProvider.refresh();
         void vscode.window.showInformationMessage(`DataGrid: Dropped database "${node.database}".`);
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `DataGrid: Failed to drop database — ${err instanceof Error ? err.message : String(err)}`
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.database,
+          sql,
+          startedAt,
+          durationMs: Math.round((performance.now() - start) * 100) / 100,
+          status: 'error',
+          error: message,
+        });
+        void vscode.window.showErrorMessage(`DataGrid: Failed to drop database — ${message}`);
       }
     }),
 
@@ -436,6 +460,7 @@ export function activate(context: vscode.ExtensionContext): void {
         connectionId,
         database,
         onChanged: () => explorerProvider.refresh(),
+        executionEngine,
       });
     }),
 
@@ -447,6 +472,7 @@ export function activate(context: vscode.ExtensionContext): void {
         database: node.table.database,
         table: node.table.name,
         onChanged: () => explorerProvider.refresh(),
+        executionEngine,
       });
     }),
 
@@ -465,19 +491,40 @@ export function activate(context: vscode.ExtensionContext): void {
         'Truncate'
       );
       if (choice !== 'Truncate') return;
+      const sql = registry
+        .get(conn.driver)
+        .dialect.buildTruncateTableSql(node.table.database, node.table.name);
+      const startedAt = new Date().toISOString();
+      const start = performance.now();
       try {
         const session = await connectionManager.connect(node.connectionId);
-        const sql = registry
-          .get(conn.driver)
-          .dialect.buildTruncateTableSql(node.table.database, node.table.name);
-        await session.execute(sql);
+        const res = await session.execute(sql);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.table.database,
+          sql,
+          startedAt,
+          durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+          affectedRows: res.affectedRows,
+          status: 'ok',
+        });
         void vscode.window.showInformationMessage(
           `DataGrid: Truncated "${node.table.database}.${node.table.name}".`
         );
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `DataGrid: Failed to truncate table — ${err instanceof Error ? err.message : String(err)}`
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.table.database,
+          sql,
+          startedAt,
+          durationMs: Math.round((performance.now() - start) * 100) / 100,
+          status: 'error',
+          error: message,
+        });
+        void vscode.window.showErrorMessage(`DataGrid: Failed to truncate table — ${message}`);
       }
     }),
 
@@ -496,21 +543,42 @@ export function activate(context: vscode.ExtensionContext): void {
         'Drop Table'
       );
       if (choice !== 'Drop Table') return;
+      const sql = registry
+        .get(conn.driver)
+        .dialect.buildDropTableSql(node.table.database, node.table.name);
+      const startedAt = new Date().toISOString();
+      const start = performance.now();
       try {
         const session = await connectionManager.connect(node.connectionId);
-        const sql = registry
-          .get(conn.driver)
-          .dialect.buildDropTableSql(node.table.database, node.table.name);
-        await session.execute(sql);
+        const res = await session.execute(sql);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.table.database,
+          sql,
+          startedAt,
+          durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+          affectedRows: res.affectedRows,
+          status: 'ok',
+        });
         metadataCache.invalidate(node.connectionId, node.table.database);
         explorerProvider.refresh();
         void vscode.window.showInformationMessage(
           `DataGrid: Dropped table "${node.table.database}.${node.table.name}".`
         );
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `DataGrid: Failed to drop table — ${err instanceof Error ? err.message : String(err)}`
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        executionEngine.recordLog({
+          connectionId: conn.id,
+          connectionName: conn.name,
+          database: node.table.database,
+          sql,
+          startedAt,
+          durationMs: Math.round((performance.now() - start) * 100) / 100,
+          status: 'error',
+          error: message,
+        });
+        void vscode.window.showErrorMessage(`DataGrid: Failed to drop table — ${message}`);
       }
     }),
 
@@ -524,7 +592,8 @@ export function activate(context: vscode.ExtensionContext): void {
         registry,
         node.connectionId,
         node.table.database,
-        node.table.name
+        node.table.name,
+        executionEngine
       );
     }),
 

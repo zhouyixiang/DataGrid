@@ -1,0 +1,23 @@
+import { resolve } from 'node:path';
+import { defineConfig } from 'vite';
+import solidPlugin from 'vite-plugin-solid';
+
+export default defineConfig({
+  plugins: [solidPlugin()],
+  build: {
+    outDir: resolve(__dirname, '../dist/webview'),
+    emptyOutDir: true,
+    cssCodeSplit: false,
+    target: 'es2022',
+    rollupOptions: {
+      input: {
+        connection: resolve(__dirname, 'src/entries/connection.tsx'),
+      },
+      output: {
+        entryFileNames: '[name].js',
+        chunkFileNames: 'chunks/[name].js',
+        assetFileNames: '[name][extname]',
+      },
+    },
+  },
+});

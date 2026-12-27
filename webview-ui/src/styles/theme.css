@@ -1,0 +1,323 @@
+:root {
+  color-scheme: light dark;
+  --dg-font: var(--vscode-font-family, system-ui, -apple-system, sans-serif);
+  --dg-font-size: var(--vscode-font-size, 13px);
+  --dg-bg: var(--vscode-editor-background, #1e1e1e);
+  --dg-fg: var(--vscode-editor-foreground, #cccccc);
+  --dg-muted: var(--vscode-descriptionForeground, #8b8b8b);
+  --dg-border: var(--vscode-panel-border, #3c3c3c);
+  --dg-input-bg: var(--vscode-input-background, #3c3c3c);
+  --dg-input-fg: var(--vscode-input-foreground, #cccccc);
+  --dg-input-border: var(--vscode-input-border, #555555);
+  --dg-focus: var(--vscode-focusBorder, #007fd4);
+  --dg-btn-bg: var(--vscode-button-background, #0e639c);
+  --dg-btn-fg: var(--vscode-button-foreground, #ffffff);
+  --dg-btn-hover: var(--vscode-button-hoverBackground, #1177bb);
+  --dg-btn-sec-bg: var(--vscode-button-secondaryBackground, #3a3d41);
+  --dg-btn-sec-fg: var(--vscode-button-secondaryForeground, #ffffff);
+  --dg-btn-sec-hover: var(--vscode-button-secondaryHoverBackground, #45494e);
+  --dg-error: var(--vscode-errorForeground, #f48771);
+  --dg-success: var(--vscode-testing-iconPassed, #73c991);
+  --dg-radius: 3px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--dg-bg);
+  color: var(--dg-fg);
+  font-family: var(--dg-font);
+  font-size: var(--dg-font-size);
+  line-height: 1.45;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.dialog-shell {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 20px 24px 28px;
+}
+
+.dialog-header {
+  margin-block-end: 16px;
+}
+
+.dialog-header h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.dialog-header p {
+  margin: 4px 0 0;
+  color: var(--dg-muted);
+  font-size: 0.9rem;
+}
+
+/* Tabs */
+.tablist {
+  display: flex;
+  overflow-x: auto;
+  border-block-end: 1px solid var(--dg-border);
+  margin-block-end: 18px;
+  gap: 4px;
+}
+
+.tab-btn {
+  position: relative;
+  flex: none;
+  appearance: none;
+  background: transparent;
+  color: var(--dg-muted);
+  border: none;
+  padding: 8px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab-btn:hover {
+  color: var(--dg-fg);
+}
+
+.tab-btn:focus-visible {
+  outline: 2px solid var(--dg-focus);
+  outline-offset: -2px;
+}
+
+.tab-btn[aria-selected='true'] {
+  color: var(--dg-fg);
+}
+
+.tab-btn[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--dg-focus);
+}
+
+.panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-block: 4px 8px;
+}
+
+/* Form layout */
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 140px;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field label {
+  font-weight: 500;
+  font-size: 0.9rem;
+}
+
+.required-mark {
+  color: var(--dg-error);
+  margin-inline-start: 2px;
+}
+
+.hint {
+  color: var(--dg-muted);
+  font-size: 0.82rem;
+}
+
+.error-msg {
+  display: none;
+  color: var(--dg-error);
+  font-size: 0.85rem;
+}
+
+input[type='text'],
+input[type='password'],
+input[type='number'],
+select {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  font: inherit;
+  color: var(--dg-input-fg);
+  background: var(--dg-input-bg);
+  border: 1px solid var(--dg-input-border);
+  border-radius: var(--dg-radius);
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--dg-focus);
+  outline-offset: 1px;
+}
+
+input:user-invalid,
+select:user-invalid {
+  border-color: var(--dg-error);
+}
+
+input:user-invalid + .error-msg,
+.input-group:has(input:user-invalid) + .error-msg {
+  display: block;
+}
+
+.input-group {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.input-group input {
+  flex: 1;
+}
+
+fieldset.group-box {
+  border: 1px solid var(--dg-border);
+  border-radius: var(--dg-radius);
+  padding: 10px 12px 12px;
+  margin: 0;
+}
+
+fieldset.group-box legend {
+  padding-inline: 6px;
+  font-weight: 500;
+  font-size: 0.9rem;
+}
+
+.radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.inline-check input {
+  accent-color: var(--dg-focus);
+}
+
+.env-badge {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.env-local { background: #73c991; }
+.env-dev { background: #4fa3e0; }
+.env-staging { background: #e5a54b; }
+.env-prod { background: #e06c75; }
+
+.secret-note {
+  color: var(--dg-muted);
+  font-size: 0.8rem;
+  font-style: italic;
+}
+
+/* Status banner */
+.status-banner {
+  margin-block-start: 16px;
+  padding: 8px 12px;
+  border-radius: var(--dg-radius);
+  border: 1px solid var(--dg-border);
+  font-size: 0.9rem;
+}
+
+.status-banner.ok {
+  border-color: var(--dg-success);
+  color: var(--dg-success);
+}
+
+.status-banner.err {
+  border-color: var(--dg-error);
+  color: var(--dg-error);
+}
+
+/* Footer actions */
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-start: 20px;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--dg-border);
+}
+
+.footer-right {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: var(--dg-radius);
+  padding: 6px 14px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn-primary {
+  background: var(--dg-btn-bg);
+  color: var(--dg-btn-fg);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--dg-btn-hover);
+}
+
+.btn-secondary {
+  background: var(--dg-btn-sec-bg);
+  color: var(--dg-btn-sec-fg);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--dg-btn-sec-hover);
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 0.85rem;
+}
+
+.loading-state {
+  padding: 36px 24px;
+  color: var(--dg-muted);
+  text-align: center;
+}

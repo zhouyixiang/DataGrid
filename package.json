@@ -1,0 +1,201 @@
+{
+  "name": "datagrid",
+  "displayName": "DataGrid",
+  "description": "DataGrip-inspired database client for VS Code (MySQL v1, architected for multi-database support)",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Data Science"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "datagrid",
+          "title": "DataGrid",
+          "icon": "media/datagrid-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "datagrid": [
+        {
+          "id": "datagrid.explorer",
+          "name": "Database Explorer"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "datagrid.newConnection",
+        "title": "DataGrid: New Connection",
+        "icon": "$(add)"
+      },
+      {
+        "command": "datagrid.editConnection",
+        "title": "DataGrid: Edit Connection",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "datagrid.deleteConnection",
+        "title": "DataGrid: Delete Connection",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "datagrid.connect",
+        "title": "DataGrid: Connect",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "datagrid.disconnect",
+        "title": "DataGrid: Disconnect",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "datagrid.refresh",
+        "title": "DataGrid: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "datagrid.showDDL",
+        "title": "DataGrid: Show DDL",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "datagrid.copyDDL",
+        "title": "DataGrid: Copy DDL",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "datagrid.newQueryConsole",
+        "title": "DataGrid: New Query Console",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "datagrid.selectConnection",
+        "title": "DataGrid: Select Active Connection",
+        "icon": "$(database)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "datagrid.newConnection",
+          "when": "view == datagrid.explorer",
+          "group": "navigation@1"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "datagrid.connect",
+          "when": "view == datagrid.explorer && viewItem == connection:disconnected",
+          "group": "1_connection@1"
+        },
+        {
+          "command": "datagrid.disconnect",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "1_connection@1"
+        },
+        {
+          "command": "datagrid.newQueryConsole",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "1_connection@2"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "1_connection@3"
+        },
+        {
+          "command": "datagrid.editConnection",
+          "when": "view == datagrid.explorer && (viewItem == connection:disconnected || viewItem == connection:connected)",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "datagrid.deleteConnection",
+          "when": "view == datagrid.explorer && (viewItem == connection:disconnected || viewItem == connection:connected)",
+          "group": "2_manage@2"
+        },
+        {
+          "command": "datagrid.newQueryConsole",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "1_database@1"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "1_database@2"
+        },
+        {
+          "command": "datagrid.showDDL",
+          "when": "view == datagrid.explorer && (viewItem == table || viewItem == view || viewItem == routine)",
+          "group": "1_ddl@1"
+        },
+        {
+          "command": "datagrid.copyDDL",
+          "when": "view == datagrid.explorer && (viewItem == table || viewItem == view || viewItem == routine)",
+          "group": "1_ddl@2"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer && (viewItem == table || viewItem == view || viewItem == routine)",
+          "group": "2_refresh@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DataGrid",
+      "properties": {
+        "datagrid.defaultPageSize": {
+          "type": "number",
+          "default": 500,
+          "minimum": 10,
+          "maximum": 10000,
+          "description": "Default number of rows fetched per page in the Table Data Editor."
+        },
+        "datagrid.mysql.mysqldumpPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the mysqldump binary (auto-detected from PATH if empty)."
+        },
+        "datagrid.mysql.mysqlClientPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the mysql CLI binary (auto-detected from PATH if empty)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build:ext": "node esbuild.config.mjs",
+    "build:webview": "npm --prefix webview-ui run build",
+    "build": "npm run build:ext && npm run build:webview",
+    "watch:ext": "node esbuild.config.mjs --watch",
+    "typecheck:ext": "tsc --noEmit",
+    "typecheck:webview": "npm --prefix webview-ui run typecheck",
+    "typecheck": "npm run typecheck:ext && npm run typecheck:webview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "mysql2": "^3.12.0",
+    "ssh2": "^1.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ssh2": "^1.15.4",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

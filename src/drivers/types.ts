@@ -1,0 +1,79 @@
+import type {
+  CanonicalType,
+  CellValue,
+  ConnectionTestResult,
+  DatabaseNode,
+  DbObjectRef,
+  DriverDescriptor,
+  QueryResult,
+  ResolvedConnectionConfig,
+  RoutineNode,
+  TableDetails,
+  TableNode,
+  ViewNode,
+} from '../../shared/models.js';
+
+export interface SqlStatementSpan {
+  sql: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface TableDataRequest {
+  database: string;
+  table: string;
+  where?: string;
+  orderBy?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface ExecuteOptions {
+  maxRows?: number;
+  timeoutMs?: number;
+}
+
+export interface ConnectEndpointOverride {
+  host: string;
+  port: number;
+}
+
+export interface ISqlDialect {
+  quoteIdentifier(name: string): string;
+  splitStatements(sql: string): SqlStatementSpan[];
+  mapColumnType(nativeType: string): CanonicalType;
+  buildSelectQuery(req: TableDataRequest): { sql: string; params: unknown[] };
+  formatLiteral(value: CellValue): string;
+}
+
+export interface IDbSession {
+  execute(sql: string, params?: unknown[], options?: ExecuteOptions): Promise<QueryResult>;
+  cancelCurrentQuery(): Promise<void>;
+  useDatabase(database: string): Promise<void>;
+  beginTransaction(): Promise<void>;
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+
+  listDatabases(): Promise<DatabaseNode[]>;
+  listTables(database: string): Promise<TableNode[]>;
+  getTableDetails(database: string, table: string): Promise<TableDetails>;
+  listViews(database: string): Promise<ViewNode[]>;
+  listRoutines(database: string): Promise<RoutineNode[]>;
+  getObjectDDL(ref: DbObjectRef): Promise<string>;
+  close(): Promise<void>;
+}
+
+export interface IDatabaseDriver {
+  readonly descriptor: DriverDescriptor;
+  readonly dialect: ISqlDialect;
+
+  connect(
+    config: ResolvedConnectionConfig,
+    endpointOverride?: ConnectEndpointOverride
+  ): Promise<IDbSession>;
+
+  testConnection(
+    config: ResolvedConnectionConfig,
+    endpointOverride?: ConnectEndpointOverride
+  ): Promise<ConnectionTestResult>;
+}

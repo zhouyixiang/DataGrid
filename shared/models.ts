@@ -1,0 +1,232 @@
+export type DriverId = 'mysql';
+
+export type EnvironmentTag = 'local' | 'dev' | 'staging' | 'prod';
+
+export type SslMode =
+  | 'disabled'
+  | 'preferred'
+  | 'required'
+  | 'verify_ca'
+  | 'verify_identity';
+
+export type SshAuthMethod = 'password' | 'privateKey' | 'agent';
+
+export interface SshTunnelConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  authMethod: SshAuthMethod;
+  privateKeyPath?: string;
+}
+
+export interface SslConfig {
+  mode: SslMode;
+  caPath?: string;
+  certPath?: string;
+  keyPath?: string;
+  allowPublicKeyRetrieval?: boolean;
+  serverPublicKeyPath?: string;
+}
+
+/** Non-sensitive connection configuration persisted in globalState. */
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  driver: DriverId;
+  host: string;
+  port: number;
+  username: string;
+  defaultDatabase?: string;
+  environment: EnvironmentTag;
+  readOnly: boolean;
+  ssh: SshTunnelConfig;
+  ssl: SslConfig;
+  connectTimeoutMs: number;
+  charset?: string;
+  timezone?: string;
+}
+
+/** Sensitive credentials persisted exclusively in VS Code SecretStorage. */
+export interface ConnectionSecrets {
+  password?: string;
+  sshPassword?: string;
+  sshPassphrase?: string;
+}
+
+/**
+ * Tri-state update descriptor sent from the Connection Dialog:
+ * - undefined / omitted: keep existing stored secret untouched
+ * - string: replace stored secret with this value (empty string clears it)
+ * - null: explicitly clear stored secret
+ */
+export interface ConnectionSecretUpdates {
+  password?: string | null;
+  sshPassword?: string | null;
+  sshPassphrase?: string | null;
+}
+
+export interface SavedSecretFlags {
+  hasPassword: boolean;
+  hasSshPassword: boolean;
+  hasSshPassphrase: boolean;
+}
+
+export interface ResolvedConnectionConfig {
+  config: ConnectionConfig;
+  secrets: ConnectionSecrets;
+}
+
+export type CanonicalType =
+  | 'string'
+  | 'number'
+  | 'bigint'
+  | 'decimal'
+  | 'boolean'
+  | 'date'
+  | 'datetime'
+  | 'time'
+  | 'json'
+  | 'binary'
+  | 'unknown';
+
+export type CellValue =
+  | { kind: 'null' }
+  | {
+      kind: 'text' | 'number' | 'bigint' | 'decimal' | 'boolean' | 'datetime' | 'json';
+      value: string;
+    }
+  | { kind: 'binary'; previewHex: string; byteLength: number };
+
+export interface DatabaseNode {
+  name: string;
+  isSystem: boolean;
+  charset?: string;
+  collation?: string;
+}
+
+export interface TableNode {
+  database: string;
+  name: string;
+  engine?: string;
+  rowCountEstimate?: number;
+  comment?: string;
+}
+
+export interface ViewNode {
+  database: string;
+  name: string;
+}
+
+export interface RoutineNode {
+  database: string;
+  name: string;
+  type: 'procedure' | 'function';
+  comment?: string;
+}
+
+export interface ColumnIndexRef {
+  indexName: string;
+  isPrimary: boolean;
+  isUnique: boolean;
+  indexType: string;
+  seqInIndex: number;
+  totalColumnsInIndex: number;
+}
+
+export interface ColumnInfo {
+  name: string;
+  nativeType: string;
+  canonicalType: CanonicalType;
+  nullable: boolean;
+  defaultValue: string | null;
+  isPrimaryKey: boolean;
+  isAutoIncrement: boolean;
+  extra?: string;
+  comment?: string;
+  indexes: ColumnIndexRef[];
+}
+
+export interface IndexColumnInfo {
+  columnName: string;
+  seqInIndex: number;
+  subPart?: number;
+  cardinality?: number;
+}
+
+export interface IndexInfo {
+  name: string;
+  isPrimary: boolean;
+  isUnique: boolean;
+  type: string;
+  columns: IndexColumnInfo[];
+  comment?: string;
+}
+
+export interface ForeignKeyInfo {
+  name: string;
+  columnName: string;
+  referencedDatabase: string;
+  referencedTable: string;
+  referencedColumn: string;
+  onUpdate: string;
+  onDelete: string;
+}
+
+export interface TableDetails {
+  database: string;
+  table: string;
+  engine?: string;
+  rowCountEstimate?: number;
+  comment?: string;
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+}
+
+export interface DbObjectRef {
+  type: 'table' | 'view' | 'procedure' | 'function';
+  database: string;
+  name: string;
+}
+
+export interface DriverCapabilities {
+  supportsSchemas: boolean;
+  supportsExplainJson: boolean;
+  supportsQueryCancel: boolean;
+  supportsTransactions: boolean;
+  supportsSshTunnel: boolean;
+  supportsNativeDumpTools: boolean;
+}
+
+export interface DriverDescriptor {
+  id: DriverId;
+  displayName: string;
+  defaultPort: number;
+  capabilities: DriverCapabilities;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  serverVersion?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface QueryColumn {
+  name: string;
+  nativeType: string;
+  canonicalType: CanonicalType;
+  table?: string;
+  database?: string;
+}
+
+export interface QueryResult {
+  columns: QueryColumn[];
+  rows: CellValue[][];
+  rowCount: number;
+  affectedRows?: number;
+  insertId?: string;
+  message?: string;
+  durationMs: number;
+}

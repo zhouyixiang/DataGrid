@@ -1,8 +1,14 @@
 import type {
+  CellValue,
   ConnectionConfig,
   ConnectionSecretUpdates,
   ConnectionTestResult,
   DriverDescriptor,
+  ExportOptions,
+  ExportScope,
+  QueryColumn,
+  QueryExecutionLogEntry,
+  ResultTabData,
   SavedSecretFlags,
 } from './models.js';
 
@@ -80,6 +86,74 @@ export type ConnectionRpcMap = {
     result: BrowseFileResult;
   };
   'connection/cancel': {
+    params: undefined;
+    result: void;
+  };
+};
+
+export interface ResultsStatePayload {
+  tabs: ResultTabData[];
+  activeTabId?: string;
+  logs: QueryExecutionLogEntry[];
+  popoutTabId?: string;
+}
+
+export interface ResultsCopyRequest {
+  columns: QueryColumn[];
+  rows: CellValue[][];
+  options: ExportOptions;
+}
+
+export interface ResultsExportRequest {
+  tabId: string;
+  columns: QueryColumn[];
+  rows: CellValue[][];
+  scope: ExportScope;
+  options: ExportOptions;
+}
+
+export interface ExportFileResult {
+  ok: boolean;
+  filePath?: string;
+  rowCount?: number;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export type ResultsRpcMap = {
+  'results/getState': {
+    params: undefined;
+    result: ResultsStatePayload;
+  };
+  'results/setActiveTab': {
+    params: { tabId: string };
+    result: void;
+  };
+  'results/closeTab': {
+    params: { tabId: string };
+    result: void;
+  };
+  'results/togglePin': {
+    params: { tabId: string };
+    result: void;
+  };
+  'results/cancelQuery': {
+    params: { tabId: string };
+    result: void;
+  };
+  'results/copyFormatted': {
+    params: ResultsCopyRequest;
+    result: { ok: boolean; bytes: number };
+  };
+  'results/exportToFile': {
+    params: ResultsExportRequest;
+    result: ExportFileResult;
+  };
+  'results/popOutTab': {
+    params: { tabId: string };
+    result: void;
+  };
+  'results/clearLogs': {
     params: undefined;
     result: void;
   };

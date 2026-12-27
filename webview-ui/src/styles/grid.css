@@ -1,0 +1,620 @@
+/* Shared styles for DataGrid Results Panel, Table Editor, Structure View & Wizards */
+
+body.dg-fullpage,
+body.dg-fullpage #app {
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dg-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Results / Editor tab bar */
+.dg-tabbar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding-inline: 6px;
+  border-block-end: 1px solid var(--dg-border);
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--dg-bg));
+  overflow-x: auto;
+  flex: none;
+  min-height: 30px;
+}
+
+.dg-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  color: var(--dg-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.dg-tab:hover {
+  color: var(--dg-fg);
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.05));
+}
+
+.dg-tab[aria-selected='true'] {
+  color: var(--dg-fg);
+  background: var(--dg-bg);
+}
+
+.dg-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--dg-focus);
+}
+
+.dg-tab-action {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: inherit;
+  opacity: 0.65;
+  padding: 0 2px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.dg-tab-action:hover {
+  opacity: 1;
+  color: var(--dg-fg);
+}
+
+/* Toolbar */
+.dg-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-block-end: 1px solid var(--dg-border);
+  background: var(--vscode-sideBar-background, var(--dg-bg));
+  flex: none;
+  font-size: 0.82rem;
+}
+
+.dg-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dg-toolbar-spacer {
+  flex: 1;
+}
+
+.dg-toolbar select,
+.dg-toolbar input[type='text'] {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 0.82rem;
+  width: auto;
+}
+
+.dg-tool-btn {
+  appearance: none;
+  background: var(--dg-btn-sec-bg);
+  color: var(--dg-btn-sec-fg);
+  border: 1px solid transparent;
+  border-radius: 2px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dg-tool-btn:hover:not(:disabled) {
+  background: var(--dg-btn-sec-hover);
+}
+
+.dg-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dg-tool-btn.active {
+  background: var(--dg-btn-bg);
+  color: var(--dg-btn-fg);
+}
+
+.dg-tool-btn.primary {
+  background: var(--dg-btn-bg);
+  color: var(--dg-btn-fg);
+}
+
+.dg-tool-btn.primary:hover:not(:disabled) {
+  background: var(--dg-btn-hover);
+}
+
+.dg-tool-btn.danger {
+  border-color: var(--dg-error);
+  color: var(--dg-error);
+  background: transparent;
+}
+
+.dg-meta {
+  color: var(--dg-muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+/* Grid container (2D virtualized) */
+.dg-grid-layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dg-grid-scroll {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  background: var(--dg-bg);
+}
+
+.dg-grid-inner {
+  position: relative;
+}
+
+.dg-grid-header-row {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  height: 28px;
+  background: var(--vscode-editorGroupHeader-tabsBackground, #252526);
+  border-block-end: 1px solid var(--dg-border);
+}
+
+.dg-grid-corner {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  min-width: 48px;
+  height: 100%;
+  background: var(--vscode-editorGroupHeader-tabsBackground, #252526);
+  border-inline-end: 1px solid var(--dg-border);
+  color: var(--dg-muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.dg-grid-col-header {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  border-inline-end: 1px solid var(--dg-border);
+  background: var(--vscode-editorGroupHeader-tabsBackground, #252526);
+  overflow: hidden;
+}
+
+.dg-sort-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--dg-fg);
+  font: inherit;
+  font-weight: 600;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.dg-sort-btn:hover {
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
+}
+
+.dg-sort-indicator {
+  font-size: 10px;
+  color: var(--dg-focus);
+  flex: none;
+}
+
+.dg-col-type {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--dg-muted);
+  margin-inline-start: 4px;
+}
+
+.dg-resize-handle {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.dg-resize-handle:hover {
+  background: var(--dg-focus);
+}
+
+.dg-grid-row {
+  position: absolute;
+  left: 0;
+  height: 24px;
+  display: flex;
+  border-block-end: 1px solid var(--vscode-editorIndentGuide-background, rgba(128, 128, 128, 0.16));
+}
+
+.dg-grid-row-num {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-inline: 6px;
+  width: 48px;
+  min-width: 48px;
+  height: 100%;
+  background: var(--vscode-editorGutter-background, var(--dg-bg));
+  border-inline-end: 1px solid var(--dg-border);
+  color: var(--dg-muted);
+  font-size: 11px;
+  user-select: none;
+  cursor: pointer;
+}
+
+.dg-grid-row-num.rotated-col {
+  width: 190px;
+  min-width: 190px;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--dg-fg);
+  background: var(--vscode-editorGroupHeader-tabsBackground, #252526);
+}
+
+.dg-grid-cell {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  border-inline-end: 1px solid var(--vscode-editorIndentGuide-background, rgba(128, 128, 128, 0.18));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: cell;
+  user-select: none;
+}
+
+.dg-grid-cell.null {
+  color: var(--dg-muted);
+  font-style: italic;
+}
+
+.dg-grid-cell.number {
+  justify-content: flex-end;
+}
+
+.dg-grid-cell.binary {
+  color: var(--vscode-symbolIcon-constantForeground, #4fc1ff);
+}
+
+.dg-grid-cell.selected {
+  background: var(--vscode-list-activeSelectionBackground, rgba(14, 99, 156, 0.4));
+  color: var(--vscode-list-activeSelectionForeground, var(--dg-fg));
+}
+
+.dg-grid-cell.active {
+  outline: 1px solid var(--dg-focus);
+  outline-offset: -1px;
+}
+
+.dg-grid-cell.edited {
+  background: rgba(229, 165, 75, 0.24);
+}
+
+.dg-grid-cell.inserted {
+  background: rgba(115, 201, 145, 0.18);
+}
+
+.dg-grid-cell.deleted {
+  background: rgba(224, 108, 117, 0.2);
+  text-decoration: line-through;
+  color: var(--dg-muted);
+}
+
+.dg-cell-editor {
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--dg-focus);
+  background: var(--dg-input-bg);
+  color: var(--dg-input-fg);
+  font: inherit;
+  padding: 0 4px;
+  outline: none;
+}
+
+/* Value Inspector Drawer */
+.dg-inspector {
+  width: 300px;
+  min-width: 220px;
+  max-width: 45vw;
+  border-inline-start: 1px solid var(--dg-border);
+  background: var(--vscode-sideBar-background, var(--dg-bg));
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  gap: 8px;
+  overflow: auto;
+}
+
+.dg-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+.dg-inspector textarea {
+  flex: 1;
+  min-height: 140px;
+  width: 100%;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  background: var(--dg-input-bg);
+  color: var(--dg-input-fg);
+  border: 1px solid var(--dg-input-border);
+  border-radius: 2px;
+  padding: 6px;
+  resize: vertical;
+}
+
+/* Modal overlay */
+.dg-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  padding: 16px;
+}
+
+.dg-modal {
+  width: min(560px, 100%);
+  max-height: 85vh;
+  overflow: auto;
+  background: var(--vscode-editorWidget-background, var(--dg-bg));
+  border: 1px solid var(--dg-border);
+  border-radius: 4px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dg-modal h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.dg-code-preview {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  background: var(--dg-input-bg);
+  border: 1px solid var(--dg-border);
+  border-radius: 3px;
+  padding: 10px;
+  overflow: auto;
+  max-height: 300px;
+  white-space: pre;
+  margin: 0;
+}
+
+/* Structure view (Column <-> Index mapping) */
+.dg-structure-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.dg-section-title {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dg-struct-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.dg-struct-table th,
+.dg-struct-table td {
+  padding: 6px 8px;
+  border-block-end: 1px solid var(--dg-border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.dg-struct-table th {
+  color: var(--dg-muted);
+  font-weight: 600;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--dg-bg));
+  position: sticky;
+  top: 0;
+}
+
+.dg-struct-table tr.highlighted {
+  background: rgba(0, 127, 212, 0.2);
+}
+
+.dg-badge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dg-idx-badge {
+  appearance: none;
+  border: 1px solid var(--dg-border);
+  border-radius: 10px;
+  padding: 1px 7px;
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--dg-fg);
+  white-space: nowrap;
+}
+
+.dg-idx-badge.pk {
+  border-color: #e5c07b;
+  color: #e5c07b;
+  background: rgba(229, 192, 123, 0.12);
+}
+
+.dg-idx-badge.uq {
+  border-color: #61afef;
+  color: #61afef;
+  background: rgba(97, 175, 239, 0.12);
+}
+
+.dg-idx-badge.active {
+  background: var(--dg-btn-bg);
+  color: var(--dg-btn-fg);
+  border-color: var(--dg-focus);
+}
+
+.dg-link-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Filter bar */
+.dg-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-block-end: 1px solid var(--dg-border);
+  background: var(--dg-bg);
+  font-size: 0.82rem;
+  flex: none;
+}
+
+.dg-filter-bar label {
+  color: var(--dg-muted);
+  font-weight: 600;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.dg-filter-bar input {
+  flex: 1;
+  min-width: 120px;
+  min-height: 24px;
+  padding: 2px 7px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+
+/* Empty / message states */
+.dg-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--dg-muted);
+  padding: 24px;
+  gap: 8px;
+  text-align: center;
+}
+
+.dg-error-box {
+  margin: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--dg-error);
+  border-radius: 3px;
+  color: var(--dg-error);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.dg-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.dg-log-table th,
+.dg-log-table td {
+  padding: 5px 8px;
+  border-block-end: 1px solid var(--dg-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.dg-log-table th {
+  position: sticky;
+  top: 0;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--dg-bg));
+  color: var(--dg-muted);
+}
+
+.dg-status-ok { color: var(--dg-success); }
+.dg-status-err { color: var(--dg-error); }
+.dg-status-cancelled { color: #e5a54b; }

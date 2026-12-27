@@ -20,6 +20,13 @@
           "title": "DataGrid",
           "icon": "media/datagrid-icon.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "datagrid-panel",
+          "title": "DataGrid Results",
+          "icon": "media/datagrid-icon.svg"
+        }
       ]
     },
     "views": {
@@ -27,6 +34,13 @@
         {
           "id": "datagrid.explorer",
           "name": "Database Explorer"
+        }
+      ],
+      "datagrid-panel": [
+        {
+          "type": "webview",
+          "id": "datagrid.resultsView",
+          "name": "Results"
         }
       ]
     },
@@ -80,9 +94,105 @@
         "command": "datagrid.selectConnection",
         "title": "DataGrid: Select Active Connection",
         "icon": "$(database)"
+      },
+      {
+        "command": "datagrid.runStatement",
+        "title": "DataGrid: Run Statement / Selection",
+        "icon": "$(play)"
+      },
+      {
+        "command": "datagrid.runAll",
+        "title": "DataGrid: Run All Statements",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "datagrid.explainStatement",
+        "title": "DataGrid: Explain Statement",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "datagrid.cancelQuery",
+        "title": "DataGrid: Cancel Running Query",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "datagrid.selectConsoleConnection",
+        "title": "DataGrid: Select Console Connection",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "datagrid.selectConsoleDatabase",
+        "title": "DataGrid: Select Console Database",
+        "icon": "$(database)"
+      },
+      {
+        "command": "datagrid.toggleTransactionMode",
+        "title": "DataGrid: Toggle Transaction Mode (Auto / Manual)",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "datagrid.commitTransaction",
+        "title": "DataGrid: Commit Transaction",
+        "icon": "$(check)"
+      },
+      {
+        "command": "datagrid.rollbackTransaction",
+        "title": "DataGrid: Rollback Transaction",
+        "icon": "$(discard)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "datagrid.runStatement",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && editorLangId == sql"
+      },
+      {
+        "command": "datagrid.runAll",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "editorTextFocus && editorLangId == sql"
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "datagrid.runStatement",
+          "when": "editorLangId == sql",
+          "group": "navigation@1"
+        },
+        {
+          "command": "datagrid.runAll",
+          "when": "editorLangId == sql",
+          "group": "navigation@2"
+        },
+        {
+          "command": "datagrid.selectConsoleConnection",
+          "when": "editorLangId == sql",
+          "group": "navigation@3"
+        },
+        {
+          "command": "datagrid.selectConsoleDatabase",
+          "when": "editorLangId == sql",
+          "group": "navigation@4"
+        },
+        {
+          "command": "datagrid.toggleTransactionMode",
+          "when": "editorLangId == sql",
+          "group": "navigation@5"
+        },
+        {
+          "command": "datagrid.commitTransaction",
+          "when": "editorLangId == sql",
+          "group": "navigation@6"
+        },
+        {
+          "command": "datagrid.rollbackTransaction",
+          "when": "editorLangId == sql",
+          "group": "navigation@7"
+        }
+      ],
       "view/title": [
         {
           "command": "datagrid.newConnection",
@@ -187,6 +297,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "exceljs": "^4.4.0",
     "mysql2": "^3.12.0",
     "ssh2": "^1.16.0"
   },

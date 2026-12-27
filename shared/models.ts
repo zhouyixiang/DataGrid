@@ -230,3 +230,57 @@ export interface QueryResult {
   message?: string;
   durationMs: number;
 }
+
+export type ExportFormat =
+  | 'csv'
+  | 'tsv'
+  | 'sql_insert'
+  | 'xlsx'
+  | 'json'
+  | 'ndjson'
+  | 'markdown'
+  | 'html';
+
+export type ExportScope = 'selection' | 'page' | 'all';
+
+export interface ExportOptions {
+  format: ExportFormat;
+  includeHeaders: boolean;
+  delimiter: string;
+  nullText: string;
+  tableName: string;
+  batchSize: number;
+  insertIgnore: boolean;
+  prettyJson: boolean;
+  utf8Bom: boolean;
+}
+
+export type TransactionMode = 'auto' | 'manual';
+
+export interface QueryExecutionLogEntry {
+  id: string;
+  connectionId: string;
+  connectionName: string;
+  database?: string;
+  sql: string;
+  startedAt: string;
+  durationMs: number;
+  rowCount?: number;
+  affectedRows?: number;
+  status: 'ok' | 'error' | 'cancelled';
+  error?: string;
+}
+
+export interface ResultTabData {
+  id: string;
+  title: string;
+  sql: string;
+  connectionId: string;
+  connectionName: string;
+  database?: string;
+  pinned: boolean;
+  isRunning: boolean;
+  result?: QueryResult;
+  error?: string;
+  executedAt: string;
+}

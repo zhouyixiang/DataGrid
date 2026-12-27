@@ -3,6 +3,7 @@ import { defineConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 
 export default defineConfig({
+  base: './',
   plugins: [solidPlugin()],
   build: {
     outDir: resolve(__dirname, '../dist/webview'),
@@ -12,6 +13,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         connection: resolve(__dirname, 'src/entries/connection.tsx'),
+        results: resolve(__dirname, 'src/entries/results.tsx'),
       },
       output: {
         entryFileNames: '[name].js',

@@ -1,5 +1,12 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from './core/connectionManager.js';
+import { ConsoleManager, findStatementAtOffset } from './core/consoleManager.js';
+import {
+  detectDangerousStatement,
+  ExecutionEngine,
+  isMutatingStatement,
+} from './core/executionEngine.js';
+import { QueryHistoryStore } from './core/queryHistory.js';
 import { createDefaultDriverRegistry } from './drivers/registry.js';
 import { ConnectionPanel } from './ui/connectionPanel.js';
 import {
@@ -7,6 +14,7 @@ import {
   explorerNodeToObjectRef,
   type ExplorerNode,
 } from './ui/explorerProvider.js';
+import { ResultsViewProvider } from './ui/resultsView.js';
 import { StatusBarController } from './ui/statusBar.js';
 
 let activeManager: ConnectionManager | undefined;
@@ -27,6 +35,59 @@ async function fetchObjectDDL(
   return { name: `${ref.database}.${ref.name}`, ddl };
 }
 
+async function confirmAndRunStatements(
+  connectionManager: ConnectionManager,
+  consoleManager: ConsoleManager,
+  engine: ExecutionEngine,
+  resultsView: ResultsViewProvider,
+  editor: vscode.TextEditor,
+  statements: string[]
+): Promise<void> {
+  const uri = editor.document.uri.toString();
+  const binding = consoleManager.resolveBinding(uri);
+  if (!binding) {
+    void vscode.window.showWarningMessage(
+      'DataGrid: No database connection selected. Create or select a connection first.'
+    );
+    return;
+  }
+  const conn = connectionManager.getConnection(binding.connectionId);
+  if (!conn) {
+    void vscode.window.showWarningMessage('DataGrid: Bound connection no longer exists.');
+    return;
+  }
+
+  for (const stmt of statements) {
+    if (conn.readOnly && isMutatingStatement(stmt)) {
+      void vscode.window.showErrorMessage(
+        `DataGrid: Connection "${conn.name}" is Read-Only. Mutating statements are blocked.`
+      );
+      return;
+    }
+    const danger = detectDangerousStatement(stmt);
+    if (danger.dangerous) {
+      const envTag = conn.environment === 'prod' ? ' [PRODUCTION]' : '';
+      const choice = await vscode.window.showWarningMessage(
+        `DataGrid${envTag}: ${danger.reason} Execute on "${conn.name}"?`,
+        { modal: true },
+        'Execute'
+      );
+      if (choice !== 'Execute') {
+        return;
+      }
+    }
+  }
+
+  if (binding.txMode === 'manual' && !binding.inTransaction) {
+    const session = await connectionManager.connect(binding.connectionId);
+    await session.beginTransaction();
+    consoleManager.update(uri, { inTransaction: true });
+  }
+
+  await resultsView.reveal();
+  await engine.executeStatements(binding, statements);
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const registry = createDefaultDriverRegistry();
   const connectionManager = new ConnectionManager(
@@ -36,8 +97,18 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   activeManager = connectionManager;
 
+  const historyStore = new QueryHistoryStore(context.globalState);
+  const consoleManager = new ConsoleManager(connectionManager);
+  const executionEngine = new ExecutionEngine(connectionManager, historyStore);
+
   const explorerProvider = new DatabaseExplorerProvider(connectionManager);
-  const statusBar = new StatusBarController(connectionManager);
+  const resultsView = new ResultsViewProvider(
+    context.extensionUri,
+    executionEngine,
+    connectionManager,
+    registry
+  );
+  const statusBar = new StatusBarController(connectionManager, consoleManager);
 
   const treeView = vscode.window.createTreeView('datagrid.explorer', {
     treeDataProvider: explorerProvider,
@@ -47,7 +118,11 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     treeView,
     explorerProvider,
+    resultsView,
     statusBar,
+    vscode.window.registerWebviewViewProvider('datagrid.resultsView', resultsView, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
 
     vscode.commands.registerCommand('datagrid.newConnection', () => {
       ConnectionPanel.open(context.extensionUri, connectionManager, registry);
@@ -161,16 +236,20 @@ export function activate(context: vscode.ExtensionContext): void {
           : '-- Connection: (none selected)',
         database ? `-- Database: ${database}` : '-- Database: (default)',
         '',
-        database ? `USE \`${database.replace(/`/g, '``')}\`;` : '',
-        '',
-      ]
-        .filter((line, i, arr) => !(line === '' && arr[i - 1] === ''))
-        .join('\n');
+      ].join('\n');
 
       const doc = await vscode.workspace.openTextDocument({
         language: 'sql',
         content: header,
       });
+      if (connection) {
+        consoleManager.bind(doc.uri.toString(), {
+          connectionId: connection.id,
+          database,
+          txMode: 'auto',
+          inTransaction: false,
+        });
+      }
       await vscode.window.showTextDocument(doc);
     }),
 
@@ -203,11 +282,203 @@ export function activate(context: vscode.ExtensionContext): void {
       if (picked.id) {
         try {
           await connectionManager.connect(picked.id);
+          const editor = vscode.window.activeTextEditor;
+          if (editor?.document.languageId === 'sql') {
+            const conn = connectionManager.getConnection(picked.id);
+            consoleManager.bind(editor.document.uri.toString(), {
+              connectionId: picked.id,
+              database: conn?.defaultDatabase,
+              txMode: 'auto',
+              inTransaction: false,
+            });
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           void vscode.window.showErrorMessage(`DataGrid: Failed to connect — ${msg}`);
         }
       }
+    }),
+
+    vscode.commands.registerCommand('datagrid.selectConsoleConnection', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const connections = connectionManager.listConnections();
+      const picked = await vscode.window.showQuickPick(
+        connections.map((c) => ({
+          label: c.name,
+          description: `${c.host}:${c.port} · ${c.environment.toUpperCase()}`,
+          id: c.id,
+          defaultDatabase: c.defaultDatabase,
+        })),
+        { placeHolder: 'Bind this SQL console to a connection' }
+      );
+      if (picked) {
+        consoleManager.bind(editor.document.uri.toString(), {
+          connectionId: picked.id,
+          database: picked.defaultDatabase,
+          txMode: 'auto',
+          inTransaction: false,
+        });
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.selectConsoleDatabase', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const binding = consoleManager.resolveBinding(editor.document.uri.toString());
+      if (!binding) {
+        void vscode.window.showWarningMessage('DataGrid: Select a connection first.');
+        return;
+      }
+      try {
+        const session = await connectionManager.connect(binding.connectionId);
+        const databases = await session.listDatabases();
+        const picked = await vscode.window.showQuickPick(
+          databases.map((d) => ({
+            label: d.name,
+            description: d.isSystem ? 'system' : undefined,
+          })),
+          { placeHolder: 'Select active database for this console' }
+        );
+        if (picked) {
+          consoleManager.update(editor.document.uri.toString(), { database: picked.label });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`DataGrid: Failed to list databases — ${msg}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.runStatement', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const binding = consoleManager.resolveBinding(editor.document.uri.toString());
+      if (!binding) {
+        void vscode.window.showWarningMessage('DataGrid: No connection selected.');
+        return;
+      }
+      const conn = connectionManager.getConnection(binding.connectionId);
+      const dialect = registry.get(conn?.driver ?? 'mysql').dialect;
+
+      let sqlToRun: string | undefined;
+      if (!editor.selection.isEmpty) {
+        sqlToRun = editor.document.getText(editor.selection).trim();
+      } else {
+        const offset = editor.document.offsetAt(editor.selection.active);
+        const span = findStatementAtOffset(dialect, editor.document.getText(), offset);
+        sqlToRun = span?.sql;
+      }
+      if (!sqlToRun) {
+        void vscode.window.showInformationMessage('DataGrid: No SQL statement found at cursor.');
+        return;
+      }
+      try {
+        await confirmAndRunStatements(
+          connectionManager,
+          consoleManager,
+          executionEngine,
+          resultsView,
+          editor,
+          [sqlToRun]
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`DataGrid: Execution failed — ${msg}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.runAll', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const binding = consoleManager.resolveBinding(editor.document.uri.toString());
+      if (!binding) {
+        void vscode.window.showWarningMessage('DataGrid: No connection selected.');
+        return;
+      }
+      const conn = connectionManager.getConnection(binding.connectionId);
+      const dialect = registry.get(conn?.driver ?? 'mysql').dialect;
+      const spans = dialect.splitStatements(editor.document.getText());
+      if (spans.length === 0) {
+        return;
+      }
+      try {
+        await confirmAndRunStatements(
+          connectionManager,
+          consoleManager,
+          executionEngine,
+          resultsView,
+          editor,
+          spans.map((s) => s.sql)
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`DataGrid: Execution failed — ${msg}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.explainStatement', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const binding = consoleManager.resolveBinding(editor.document.uri.toString());
+      if (!binding) return;
+      const conn = connectionManager.getConnection(binding.connectionId);
+      const dialect = registry.get(conn?.driver ?? 'mysql').dialect;
+      const sql = !editor.selection.isEmpty
+        ? editor.document.getText(editor.selection).trim()
+        : findStatementAtOffset(
+            dialect,
+            editor.document.getText(),
+            editor.document.offsetAt(editor.selection.active)
+          )?.sql;
+      if (!sql) return;
+      await resultsView.reveal();
+      await executionEngine.executeStatements(binding, [`EXPLAIN ${sql}`]);
+    }),
+
+    vscode.commands.registerCommand('datagrid.cancelQuery', async () => {
+      const activeId = executionEngine.getState().activeTabId;
+      if (activeId) {
+        await executionEngine.cancelTab(activeId);
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.toggleTransactionMode', () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const uri = editor.document.uri.toString();
+      const binding = consoleManager.resolveBinding(uri);
+      if (!binding) return;
+      const nextMode = binding.txMode === 'auto' ? 'manual' : 'auto';
+      consoleManager.update(uri, { txMode: nextMode });
+      void vscode.window.showInformationMessage(
+        `DataGrid: Transaction mode set to ${nextMode === 'manual' ? 'Manual (BEGIN / COMMIT / ROLLBACK)' : 'Auto-Commit'}.`
+      );
+    }),
+
+    vscode.commands.registerCommand('datagrid.commitTransaction', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const uri = editor.document.uri.toString();
+      const binding = consoleManager.resolveBinding(uri);
+      if (!binding) return;
+      const session = connectionManager.getSession(binding.connectionId);
+      if (!session) return;
+      await session.commit();
+      consoleManager.update(uri, { inTransaction: false });
+      void vscode.window.showInformationMessage('DataGrid: Transaction committed.');
+    }),
+
+    vscode.commands.registerCommand('datagrid.rollbackTransaction', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const uri = editor.document.uri.toString();
+      const binding = consoleManager.resolveBinding(uri);
+      if (!binding) return;
+      const session = connectionManager.getSession(binding.connectionId);
+      if (!session) return;
+      await session.rollback();
+      consoleManager.update(uri, { inTransaction: false });
+      void vscode.window.showInformationMessage('DataGrid: Transaction rolled back.');
     })
   );
 }

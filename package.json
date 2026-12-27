@@ -178,6 +178,41 @@
         "command": "datagrid.openHistoryEntry",
         "title": "DataGrid: Open History Query",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "datagrid.createDatabase",
+        "title": "DataGrid: New Database...",
+        "icon": "$(add)"
+      },
+      {
+        "command": "datagrid.modifyDatabase",
+        "title": "DataGrid: Modify Database...",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "datagrid.dropDatabase",
+        "title": "DataGrid: Drop Database...",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "datagrid.createTable",
+        "title": "DataGrid: New Table...",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "datagrid.modifyTable",
+        "title": "DataGrid: Modify Table...",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "datagrid.truncateTable",
+        "title": "DataGrid: Truncate Table...",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "datagrid.dropTable",
+        "title": "DataGrid: Drop Table...",
+        "icon": "$(trash)"
       }
     ],
     "keybindings": [
@@ -271,9 +306,14 @@
           "group": "1_connection@2"
         },
         {
-          "command": "datagrid.refresh",
+          "command": "datagrid.createDatabase",
           "when": "view == datagrid.explorer && viewItem == connection:connected",
           "group": "1_connection@3"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "1_connection@4"
         },
         {
           "command": "datagrid.editConnection",
@@ -289,6 +329,26 @@
           "command": "datagrid.newQueryConsole",
           "when": "view == datagrid.explorer && viewItem == database",
           "group": "1_database@1"
+        },
+        {
+          "command": "datagrid.createTable",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "1_database@2"
+        },
+        {
+          "command": "datagrid.modifyDatabase",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "1_database@3"
+        },
+        {
+          "command": "datagrid.dropDatabase",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "4_danger@1"
+        },
+        {
+          "command": "datagrid.createTable",
+          "when": "view == datagrid.explorer && viewItem == folder:tables",
+          "group": "1_folder@1"
         },
         {
           "command": "datagrid.copyTables",
@@ -314,6 +374,21 @@
           "command": "datagrid.openTable",
           "when": "view == datagrid.explorer && viewItem == table",
           "group": "0_open@1"
+        },
+        {
+          "command": "datagrid.modifyTable",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "0_open@2"
+        },
+        {
+          "command": "datagrid.truncateTable",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "4_danger@1"
+        },
+        {
+          "command": "datagrid.dropTable",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "4_danger@2"
         },
         {
           "command": "datagrid.copyTables",

@@ -568,6 +568,15 @@ export function TableEditor() {
                       Clear highlight ({highlightedIndex()})
                     </button>
                   </Show>
+                  <Show when={!readOnly()}>
+                    <button
+                      type="button"
+                      class="dg-tool-btn primary"
+                      onClick={() => void rpcCall('table/openDesigner')}
+                    >
+                      Modify Table...
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="dg-tool-btn"

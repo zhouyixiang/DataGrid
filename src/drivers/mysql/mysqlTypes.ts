@@ -1,7 +1,7 @@
 import type { CanonicalType, CellValue } from '../../../shared/models.js';
 
 export interface MysqlTypeCastField {
-  type: string;
+  type: string | number;
   length?: number;
   db?: string;
   table?: string;
@@ -12,8 +12,92 @@ export interface MysqlTypeCastField {
   geometry(): unknown;
 }
 
-export function mapMysqlNativeType(nativeType: string): CanonicalType {
-  const base = nativeType.toLowerCase().split('(')[0]?.trim() ?? '';
+const BINARY_CHARSET_NR = 63;
+
+/**
+ * Maps MySQL wire-protocol numeric field type codes (returned on `FieldPacket.type`
+ * by mysql2) to readable MySQL type names.
+ */
+export const MYSQL_TYPE_CODE_NAMES: Record<number, string> = {
+  0x00: 'DECIMAL',
+  0x01: 'TINYINT',
+  0x02: 'SMALLINT',
+  0x03: 'INT',
+  0x04: 'FLOAT',
+  0x05: 'DOUBLE',
+  0x06: 'NULL',
+  0x07: 'TIMESTAMP',
+  0x08: 'BIGINT',
+  0x09: 'MEDIUMINT',
+  0x0a: 'DATE',
+  0x0b: 'TIME',
+  0x0c: 'DATETIME',
+  0x0d: 'YEAR',
+  0x0e: 'DATE',
+  0x0f: 'VARCHAR',
+  0x10: 'BIT',
+  0xf2: 'VECTOR',
+  0xf5: 'JSON',
+  0xf6: 'DECIMAL',
+  0xf7: 'ENUM',
+  0xf8: 'SET',
+  0xf9: 'TINYBLOB',
+  0xfa: 'MEDIUMBLOB',
+  0xfb: 'LONGBLOB',
+  0xfc: 'BLOB',
+  0xfd: 'VARCHAR',
+  0xfe: 'CHAR',
+  0xff: 'GEOMETRY',
+};
+
+/**
+ * Resolves a mysql2 `FieldPacket.type` (which may be a numeric protocol code or a string)
+ * into a human-readable MySQL type name, refining binary vs text via `charsetNr`.
+ */
+export function resolveMysqlFieldTypeName(
+  rawType: string | number | undefined,
+  charsetNr?: number
+): string {
+  let name: string;
+  if (typeof rawType === 'number') {
+    name = MYSQL_TYPE_CODE_NAMES[rawType] ?? `TYPE_${rawType}`;
+  } else if (typeof rawType === 'string' && rawType.trim().length > 0) {
+    name = rawType.trim();
+  } else {
+    return 'unknown';
+  }
+
+  const upper = name.toUpperCase();
+  const isBinary = charsetNr === BINARY_CHARSET_NR;
+
+  if (upper === 'BLOB' || upper === 'TINY_BLOB') {
+    if (upper === 'TINY_BLOB') return isBinary ? 'TINYBLOB' : 'TINYTEXT';
+    return isBinary ? 'BLOB' : 'TEXT';
+  }
+  if (upper === 'TINYBLOB') return isBinary ? 'TINYBLOB' : 'TINYTEXT';
+  if (upper === 'MEDIUM_BLOB' || upper === 'MEDIUMBLOB') {
+    return isBinary ? 'MEDIUMBLOB' : 'MEDIUMTEXT';
+  }
+  if (upper === 'LONG_BLOB' || upper === 'LONGBLOB') {
+    return isBinary ? 'LONGBLOB' : 'LONGTEXT';
+  }
+  if (upper === 'VAR_STRING' || upper === 'VARCHAR') {
+    return isBinary ? 'VARBINARY' : 'VARCHAR';
+  }
+  if (upper === 'STRING' || upper === 'CHAR') {
+    return isBinary ? 'BINARY' : 'CHAR';
+  }
+
+  return name;
+}
+
+export function mapMysqlNativeType(
+  nativeType: string | number | undefined,
+  charsetNr?: number
+): CanonicalType {
+  const resolved =
+    typeof nativeType === 'string' ? nativeType : resolveMysqlFieldTypeName(nativeType, charsetNr);
+  const base = resolved.toLowerCase().split('(')[0]?.trim() ?? '';
 
   if (base === 'json') {
     return 'json';
@@ -58,11 +142,14 @@ export function mapMysqlNativeType(nativeType: string): CanonicalType {
     base === 'binary' ||
     base === 'varbinary' ||
     base === 'tinyblob' ||
+    base === 'tiny_blob' ||
     base === 'blob' ||
     base === 'mediumblob' ||
+    base === 'medium_blob' ||
     base === 'longblob' ||
+    base === 'long_blob' ||
     base === 'geometry' ||
-    base === 'string' && nativeType.toLowerCase().includes('binary')
+    (base === 'string' && resolved.toLowerCase().includes('binary'))
   ) {
     return 'binary';
   }
@@ -84,8 +171,6 @@ export function mapMysqlNativeType(nativeType: string): CanonicalType {
   return 'unknown';
 }
 
-const BINARY_CHARSET_NR = 63;
-
 function toBinaryPreview(buf: Buffer, maxPreviewBytes: number): CellValue {
   const slice = buf.byteLength > maxPreviewBytes ? buf.subarray(0, maxPreviewBytes) : buf;
   return {
@@ -102,17 +187,28 @@ function toBinaryPreview(buf: Buffer, maxPreviewBytes: number): CellValue {
  */
 export function createMysqlTypeCast(maxPreviewBytes = 256) {
   return (field: MysqlTypeCastField, _next: () => unknown): CellValue => {
-    const fieldType = field.type.toUpperCase();
+    const fieldType =
+      typeof field.type === 'number'
+        ? (MYSQL_TYPE_CODE_NAMES[field.type] ?? '').toUpperCase()
+        : String(field.type ?? '').toUpperCase();
 
     // Check binary / blob / bit / binary-collation strings first
     if (
       fieldType === 'BIT' ||
       fieldType === 'BLOB' ||
       fieldType === 'TINY_BLOB' ||
+      fieldType === 'TINYBLOB' ||
       fieldType === 'MEDIUM_BLOB' ||
+      fieldType === 'MEDIUMBLOB' ||
       fieldType === 'LONG_BLOB' ||
+      fieldType === 'LONGBLOB' ||
       fieldType === 'GEOMETRY' ||
-      ((fieldType === 'STRING' || fieldType === 'VAR_STRING') &&
+      fieldType === 'BINARY' ||
+      fieldType === 'VARBINARY' ||
+      ((fieldType === 'STRING' ||
+        fieldType === 'VAR_STRING' ||
+        fieldType === 'CHAR' ||
+        fieldType === 'VARCHAR') &&
         field.charsetNr === BINARY_CHARSET_NR)
     ) {
       const buf = field.buffer();
@@ -129,6 +225,7 @@ export function createMysqlTypeCast(maxPreviewBytes = 256) {
 
     switch (fieldType) {
       case 'LONGLONG':
+      case 'BIGINT':
         return { kind: 'bigint', value: str };
 
       case 'DECIMAL':
@@ -136,9 +233,13 @@ export function createMysqlTypeCast(maxPreviewBytes = 256) {
         return { kind: 'decimal', value: str };
 
       case 'TINY':
+      case 'TINYINT':
       case 'SHORT':
+      case 'SMALLINT':
       case 'INT24':
+      case 'MEDIUMINT':
       case 'LONG':
+      case 'INT':
       case 'FLOAT':
       case 'DOUBLE':
       case 'YEAR':

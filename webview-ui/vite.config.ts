@@ -17,6 +17,8 @@ export default defineConfig({
         tableEditor: resolve(__dirname, 'src/entries/tableEditor.tsx'),
         transfer: resolve(__dirname, 'src/entries/transfer.tsx'),
         dump: resolve(__dirname, 'src/entries/dump.tsx'),
+        databaseDialog: resolve(__dirname, 'src/entries/databaseDialog.tsx'),
+        tableDesigner: resolve(__dirname, 'src/entries/tableDesigner.tsx'),
       },
       output: {
         entryFileNames: '[name].js',

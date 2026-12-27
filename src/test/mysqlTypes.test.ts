@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   createMysqlTypeCast,
   mapMysqlNativeType,
+  resolveMysqlFieldTypeName,
   type MysqlTypeCastField,
 } from '../drivers/mysql/mysqlTypes.js';
 
 function makeField(
-  overrides: Partial<MysqlTypeCastField> & { type: string; value?: string | null; buf?: Buffer | null }
+  overrides: Partial<MysqlTypeCastField> & {
+    type: string | number;
+    value?: string | null;
+    buf?: Buffer | null;
+  }
 ): MysqlTypeCastField {
   const { value = null, buf = null, ...rest } = overrides;
   return {
@@ -89,6 +94,25 @@ describe('mysqlTypes', () => {
         kind: 'binary',
         previewHex: 'CAFE',
         byteLength: 2,
+      });
+    });
+
+    it('resolves numeric mysql2 FieldPacket type codes without throwing', () => {
+      expect(resolveMysqlFieldTypeName(0x03)).toBe('INT');
+      expect(resolveMysqlFieldTypeName(0x08)).toBe('BIGINT');
+      expect(resolveMysqlFieldTypeName(0xf6)).toBe('DECIMAL');
+      expect(resolveMysqlFieldTypeName(0xfd, 45)).toBe('VARCHAR');
+      expect(resolveMysqlFieldTypeName(0xfd, 63)).toBe('VARBINARY');
+      expect(resolveMysqlFieldTypeName(0xfc, 45)).toBe('TEXT');
+      expect(resolveMysqlFieldTypeName(0xfc, 63)).toBe('BLOB');
+      expect(mapMysqlNativeType(0x08)).toBe('bigint');
+      expect(mapMysqlNativeType(0xfd, 63)).toBe('binary');
+      expect(mapMysqlNativeType(undefined)).toBe('unknown');
+
+      // typeCast also accepts numeric protocol codes
+      expect(cast(makeField({ type: 0x08, value: '1234567890123456789' }), noop)).toEqual({
+        kind: 'bigint',
+        value: '1234567890123456789',
       });
     });
   });

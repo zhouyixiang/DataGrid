@@ -4,6 +4,7 @@ import type {
   ChangesetPreview,
   ConnectionTestResult,
   DatabaseNode,
+  DatabaseSpec,
   DbObjectRef,
   DriverDescriptor,
   GridChangeset,
@@ -11,6 +12,7 @@ import type {
   QueryResult,
   ResolvedConnectionConfig,
   RoutineNode,
+  TableDesignDraft,
   TableDetails,
   TableNode,
   ViewNode,
@@ -47,6 +49,13 @@ export interface ISqlDialect {
   mapColumnType(nativeType: string): CanonicalType;
   buildSelectQuery(req: TableDataRequest): { sql: string; params: unknown[] };
   buildMutations(table: TableDetails, changeset: GridChangeset): ChangesetPreview;
+  buildCreateDatabaseSql(spec: DatabaseSpec): string;
+  buildAlterDatabaseSql(spec: DatabaseSpec): string;
+  buildDropDatabaseSql(database: string): string;
+  buildDropTableSql(database: string, table: string): string;
+  buildTruncateTableSql(database: string, table: string): string;
+  buildCreateTableSql(draft: TableDesignDraft): string;
+  buildAlterTableSql(original: TableDetails, draft: TableDesignDraft): string[];
   formatLiteral(value: CellValue): string;
 }
 

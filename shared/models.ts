@@ -177,6 +177,7 @@ export interface TableDetails {
   database: string;
   table: string;
   engine?: string;
+  collation?: string;
   rowCountEstimate?: number;
   comment?: string;
   columns: ColumnInfo[];
@@ -373,4 +374,58 @@ export interface MysqlImportOptions {
   force: boolean;
   charset: string;
   extraArgs: string;
+}
+
+export interface DatabaseSpec {
+  name: string;
+  charset?: string;
+  collation?: string;
+}
+
+export interface EditableColumn {
+  id: string;
+  originalName?: string;
+  name: string;
+  type: string;
+  nullable: boolean;
+  defaultValue: string | null;
+  defaultIsExpression?: boolean;
+  isPrimaryKey: boolean;
+  isAutoIncrement: boolean;
+  comment: string;
+}
+
+export interface EditableIndex {
+  id: string;
+  originalName?: string;
+  name: string;
+  isUnique: boolean;
+  type: string;
+  columns: Array<{ columnName: string; subPart?: number }>;
+  comment: string;
+}
+
+export interface EditableForeignKey {
+  id: string;
+  originalName?: string;
+  name: string;
+  columnName: string;
+  referencedDatabase: string;
+  referencedTable: string;
+  referencedColumn: string;
+  onUpdate: string;
+  onDelete: string;
+}
+
+export interface TableDesignDraft {
+  database: string;
+  originalTableName?: string;
+  tableName: string;
+  engine: string;
+  charset?: string;
+  collation?: string;
+  comment: string;
+  columns: EditableColumn[];
+  indexes: EditableIndex[];
+  foreignKeys: EditableForeignKey[];
 }

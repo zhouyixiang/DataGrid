@@ -27,7 +27,11 @@ import type {
   StreamQueryMeta,
 } from '../types.js';
 import { MySqlDialect } from './mysqlDialect.js';
-import { createMysqlTypeCast, mapMysqlNativeType, type MysqlTypeCastField } from './mysqlTypes.js';
+import {
+  createMysqlTypeCast,
+  mapMysqlNativeType,
+  resolveMysqlFieldTypeName,
+} from './mysqlTypes.js';
 
 const SYSTEM_DATABASES = new Set([
   'information_schema',
@@ -243,16 +247,19 @@ export class MySqlSession implements IDbSession {
 
     const fieldPackets = (fields ?? []) as FieldPacket[];
     const columns: QueryColumn[] = fieldPackets.map((f) => {
-      const mysqlField = f as unknown as MysqlTypeCastField & {
+      const mysqlField = f as unknown as {
+        type?: string | number;
         columnType?: number;
+        charsetNr?: number;
         orgTable?: string;
         schema?: string;
       };
-      const nativeType = mysqlField.type ?? 'unknown';
+      const rawType = mysqlField.type ?? mysqlField.columnType;
+      const nativeType = resolveMysqlFieldTypeName(rawType, mysqlField.charsetNr);
       return {
         name: f.name,
         nativeType,
-        canonicalType: mapMysqlNativeType(nativeType),
+        canonicalType: mapMysqlNativeType(nativeType, mysqlField.charsetNr),
         table: mysqlField.orgTable || f.table || undefined,
         database: mysqlField.schema || f.db || undefined,
       };
@@ -301,12 +308,19 @@ export class MySqlSession implements IDbSession {
     queryObj.on('fields', (fields: unknown) => {
       const packets = (fields ?? []) as FieldPacket[];
       columns = packets.map((f) => {
-        const mf = f as unknown as MysqlTypeCastField & { orgTable?: string; schema?: string };
-        const nativeType = mf.type ?? 'unknown';
+        const mf = f as unknown as {
+          type?: string | number;
+          columnType?: number;
+          charsetNr?: number;
+          orgTable?: string;
+          schema?: string;
+        };
+        const rawType = mf.type ?? mf.columnType;
+        const nativeType = resolveMysqlFieldTypeName(rawType, mf.charsetNr);
         return {
           name: f.name,
           nativeType,
-          canonicalType: mapMysqlNativeType(nativeType),
+          canonicalType: mapMysqlNativeType(nativeType, mf.charsetNr),
           table: mf.orgTable || f.table || undefined,
           database: mf.schema || f.db || undefined,
         };
@@ -446,7 +460,7 @@ export class MySqlSession implements IDbSession {
 
   async getTableDetails(database: string, table: string): Promise<TableDetails> {
     const [tableRows] = await this.connection.query(
-      `SELECT ENGINE, TABLE_ROWS, TABLE_COMMENT
+      `SELECT ENGINE, TABLE_COLLATION, TABLE_ROWS, TABLE_COMMENT
        FROM information_schema.TABLES
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
       [database, table]
@@ -591,6 +605,7 @@ export class MySqlSession implements IDbSession {
       database,
       table,
       engine: tableMeta ? readRowValue(tableMeta, 'ENGINE') || undefined : undefined,
+      collation: tableMeta ? readRowValue(tableMeta, 'TABLE_COLLATION') || undefined : undefined,
       rowCountEstimate: tableMeta ? readRowNumber(tableMeta, 'TABLE_ROWS') : undefined,
       comment: tableMeta ? readRowValue(tableMeta, 'TABLE_COMMENT') || undefined : undefined,
       columns,

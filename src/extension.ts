@@ -12,6 +12,7 @@ import { createDefaultDriverRegistry } from './drivers/registry.js';
 import { SqlCompletionProvider } from './language/completionProvider.js';
 import { SqlHoverProvider } from './language/hoverProvider.js';
 import { ConnectionPanel } from './ui/connectionPanel.js';
+import { DatabaseDialogPanel } from './ui/databaseDialogPanel.js';
 import { DumpPanel } from './ui/dumpPanel.js';
 import {
   DatabaseExplorerProvider,
@@ -21,6 +22,7 @@ import {
 import { QueryHistoryProvider } from './ui/historyProvider.js';
 import { ResultsViewProvider } from './ui/resultsView.js';
 import { StatusBarController } from './ui/statusBar.js';
+import { TableDesignerPanel } from './ui/tableDesignerPanel.js';
 import { TableEditorPanel } from './ui/tableEditorPanel.js';
 import { TransferPanel } from './ui/transferPanel.js';
 import type { QueryExecutionLogEntry } from '../shared/models.js';
@@ -338,6 +340,149 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.showTextDocument(doc);
       }
     ),
+
+    vscode.commands.registerCommand('datagrid.createDatabase', (node?: ExplorerNode) => {
+      const connectionId =
+        node?.kind === 'connection'
+          ? node.connection.id
+          : connectionManager.getActiveConnectionId();
+      if (!connectionId) {
+        void vscode.window.showWarningMessage('DataGrid: Connect to a server first.');
+        return;
+      }
+      DatabaseDialogPanel.open(context.extensionUri, connectionManager, registry, metadataCache, {
+        mode: 'create',
+        connectionId,
+        onChanged: () => explorerProvider.refresh(),
+      });
+    }),
+
+    vscode.commands.registerCommand('datagrid.modifyDatabase', (node?: ExplorerNode) => {
+      if (node?.kind !== 'database') return;
+      DatabaseDialogPanel.open(context.extensionUri, connectionManager, registry, metadataCache, {
+        mode: 'edit',
+        connectionId: node.connectionId,
+        database: node.database,
+        onChanged: () => explorerProvider.refresh(),
+      });
+    }),
+
+    vscode.commands.registerCommand('datagrid.dropDatabase', async (node?: ExplorerNode) => {
+      if (node?.kind !== 'database') return;
+      const conn = connectionManager.getConnection(node.connectionId);
+      if (!conn) return;
+      if (conn.readOnly) {
+        void vscode.window.showErrorMessage(`DataGrid: Connection "${conn.name}" is Read-Only.`);
+        return;
+      }
+      const envTag = conn.environment === 'prod' ? ' [PRODUCTION]' : '';
+      const choice = await vscode.window.showWarningMessage(
+        `DataGrid${envTag}: Permanently DROP database "${node.database}" and ALL its tables on "${conn.name}"?`,
+        { modal: true },
+        'Drop Database'
+      );
+      if (choice !== 'Drop Database') return;
+      try {
+        const session = await connectionManager.connect(node.connectionId);
+        const sql = registry.get(conn.driver).dialect.buildDropDatabaseSql(node.database);
+        await session.execute(sql);
+        metadataCache.invalidate(node.connectionId);
+        explorerProvider.refresh();
+        void vscode.window.showInformationMessage(`DataGrid: Dropped database "${node.database}".`);
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `DataGrid: Failed to drop database — ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.createTable', (node?: ExplorerNode) => {
+      const connectionId =
+        node && 'connectionId' in node ? node.connectionId : undefined;
+      const database = node && 'database' in node ? node.database : undefined;
+      if (!connectionId || !database) return;
+      TableDesignerPanel.open(context.extensionUri, connectionManager, registry, metadataCache, {
+        mode: 'create',
+        connectionId,
+        database,
+        onChanged: () => explorerProvider.refresh(),
+      });
+    }),
+
+    vscode.commands.registerCommand('datagrid.modifyTable', (node?: ExplorerNode) => {
+      if (node?.kind !== 'table') return;
+      TableDesignerPanel.open(context.extensionUri, connectionManager, registry, metadataCache, {
+        mode: 'edit',
+        connectionId: node.connectionId,
+        database: node.table.database,
+        table: node.table.name,
+        onChanged: () => explorerProvider.refresh(),
+      });
+    }),
+
+    vscode.commands.registerCommand('datagrid.truncateTable', async (node?: ExplorerNode) => {
+      if (node?.kind !== 'table') return;
+      const conn = connectionManager.getConnection(node.connectionId);
+      if (!conn) return;
+      if (conn.readOnly) {
+        void vscode.window.showErrorMessage(`DataGrid: Connection "${conn.name}" is Read-Only.`);
+        return;
+      }
+      const envTag = conn.environment === 'prod' ? ' [PRODUCTION]' : '';
+      const choice = await vscode.window.showWarningMessage(
+        `DataGrid${envTag}: TRUNCATE table "${node.table.database}.${node.table.name}" (removes all rows)?`,
+        { modal: true },
+        'Truncate'
+      );
+      if (choice !== 'Truncate') return;
+      try {
+        const session = await connectionManager.connect(node.connectionId);
+        const sql = registry
+          .get(conn.driver)
+          .dialect.buildTruncateTableSql(node.table.database, node.table.name);
+        await session.execute(sql);
+        void vscode.window.showInformationMessage(
+          `DataGrid: Truncated "${node.table.database}.${node.table.name}".`
+        );
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `DataGrid: Failed to truncate table — ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.dropTable', async (node?: ExplorerNode) => {
+      if (node?.kind !== 'table') return;
+      const conn = connectionManager.getConnection(node.connectionId);
+      if (!conn) return;
+      if (conn.readOnly) {
+        void vscode.window.showErrorMessage(`DataGrid: Connection "${conn.name}" is Read-Only.`);
+        return;
+      }
+      const envTag = conn.environment === 'prod' ? ' [PRODUCTION]' : '';
+      const choice = await vscode.window.showWarningMessage(
+        `DataGrid${envTag}: Permanently DROP table "${node.table.database}.${node.table.name}"?`,
+        { modal: true },
+        'Drop Table'
+      );
+      if (choice !== 'Drop Table') return;
+      try {
+        const session = await connectionManager.connect(node.connectionId);
+        const sql = registry
+          .get(conn.driver)
+          .dialect.buildDropTableSql(node.table.database, node.table.name);
+        await session.execute(sql);
+        metadataCache.invalidate(node.connectionId, node.table.database);
+        explorerProvider.refresh();
+        void vscode.window.showInformationMessage(
+          `DataGrid: Dropped table "${node.table.database}.${node.table.name}".`
+        );
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `DataGrid: Failed to drop table — ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }),
 
     vscode.commands.registerCommand('datagrid.openTable', (node?: ExplorerNode) => {
       if (node?.kind !== 'table') {

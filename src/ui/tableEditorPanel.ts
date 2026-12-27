@@ -322,6 +322,14 @@ export class TableEditorPanel {
         `DataGrid: Copied DDL for ${this.database}.${this.table}.`
       );
     });
+
+    this.rpc.handle<undefined, void>('table/openDesigner', async () => {
+      await vscode.commands.executeCommand('datagrid.modifyTable', {
+        kind: 'table',
+        connectionId: this.connectionId,
+        table: { database: this.database, name: this.table },
+      });
+    });
   }
 
   private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {

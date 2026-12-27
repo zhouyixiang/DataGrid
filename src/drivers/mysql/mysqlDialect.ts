@@ -2,8 +2,13 @@ import type {
   CanonicalType,
   CellValue,
   ChangesetPreview,
+  DatabaseSpec,
+  EditableColumn,
+  EditableForeignKey,
+  EditableIndex,
   GridChangeset,
   ParameterizedStatement,
+  TableDesignDraft,
   TableDetails,
 } from '../../../shared/models.js';
 import type { ISqlDialect, SqlStatementSpan, TableDataRequest } from '../types.js';
@@ -167,6 +172,294 @@ export class MySqlDialect implements ISqlDialect {
     }
 
     return { statements, warnings };
+  }
+
+  private formatDefaultValue(col: EditableColumn): string {
+    if (col.defaultValue === null) {
+      return col.nullable ? ' DEFAULT NULL' : '';
+    }
+    const raw = col.defaultValue.trim();
+    if (!raw && col.defaultValue !== '') {
+      return '';
+    }
+    if (raw.toUpperCase() === 'NULL') {
+      return ' DEFAULT NULL';
+    }
+    if (
+      col.defaultIsExpression ||
+      /^CURRENT_TIMESTAMP(?:\(\d*\))?$/i.test(raw) ||
+      /^NOW\(\d*\)$/i.test(raw)
+    ) {
+      return ` DEFAULT ${raw}`;
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
+      return ` DEFAULT ${raw}`;
+    }
+    return ` DEFAULT '${escapeSqlString(col.defaultValue)}'`;
+  }
+
+  private buildColumnDefinition(col: EditableColumn): string {
+    const parts: string[] = [
+      this.quoteIdentifier(col.name.trim()),
+      col.type.trim(),
+      col.nullable ? 'NULL' : 'NOT NULL',
+    ];
+    if (col.isAutoIncrement) {
+      parts.push('AUTO_INCREMENT');
+    } else {
+      const def = this.formatDefaultValue(col);
+      if (def) {
+        parts.push(def.trimStart());
+      }
+    }
+    if (col.comment.trim()) {
+      parts.push(`COMMENT '${escapeSqlString(col.comment.trim())}'`);
+    }
+    return parts.join(' ');
+  }
+
+  private buildIndexDefinition(idx: EditableIndex): string {
+    const prefix = idx.isUnique
+      ? 'UNIQUE INDEX'
+      : idx.type.toUpperCase() === 'FULLTEXT'
+        ? 'FULLTEXT INDEX'
+        : 'INDEX';
+    const cols = idx.columns
+      .map((c) => {
+        const quoted = this.quoteIdentifier(c.columnName);
+        return c.subPart ? `${quoted}(${c.subPart})` : quoted;
+      })
+      .join(', ');
+    const using =
+      idx.type && idx.type.toUpperCase() !== 'FULLTEXT' && idx.type.toUpperCase() !== 'BTREE'
+        ? ` USING ${idx.type.toUpperCase()}`
+        : '';
+    const comment = idx.comment.trim() ? ` COMMENT '${escapeSqlString(idx.comment.trim())}'` : '';
+    return `${prefix} ${this.quoteIdentifier(idx.name.trim())} (${cols})${using}${comment}`;
+  }
+
+  private buildForeignKeyDefinition(fk: EditableForeignKey): string {
+    const refTable = fk.referencedDatabase
+      ? `${this.quoteIdentifier(fk.referencedDatabase)}.${this.quoteIdentifier(fk.referencedTable)}`
+      : this.quoteIdentifier(fk.referencedTable);
+    return `CONSTRAINT ${this.quoteIdentifier(fk.name.trim())} FOREIGN KEY (${this.quoteIdentifier(fk.columnName)}) REFERENCES ${refTable} (${this.quoteIdentifier(fk.referencedColumn)}) ON DELETE ${fk.onDelete || 'RESTRICT'} ON UPDATE ${fk.onUpdate || 'RESTRICT'}`;
+  }
+
+  buildCreateDatabaseSql(spec: DatabaseSpec): string {
+    const parts = [`CREATE DATABASE ${this.quoteIdentifier(spec.name.trim())}`];
+    if (spec.charset?.trim()) {
+      parts.push(`CHARACTER SET ${spec.charset.trim()}`);
+    }
+    if (spec.collation?.trim()) {
+      parts.push(`COLLATE ${spec.collation.trim()}`);
+    }
+    return `${parts.join(' ')};`;
+  }
+
+  buildAlterDatabaseSql(spec: DatabaseSpec): string {
+    const parts = [`ALTER DATABASE ${this.quoteIdentifier(spec.name.trim())}`];
+    if (spec.charset?.trim()) {
+      parts.push(`CHARACTER SET ${spec.charset.trim()}`);
+    }
+    if (spec.collation?.trim()) {
+      parts.push(`COLLATE ${spec.collation.trim()}`);
+    }
+    return `${parts.join(' ')};`;
+  }
+
+  buildDropDatabaseSql(database: string): string {
+    return `DROP DATABASE ${this.quoteIdentifier(database)};`;
+  }
+
+  buildDropTableSql(database: string, table: string): string {
+    return `DROP TABLE ${this.quoteIdentifier(database)}.${this.quoteIdentifier(table)};`;
+  }
+
+  buildTruncateTableSql(database: string, table: string): string {
+    return `TRUNCATE TABLE ${this.quoteIdentifier(database)}.${this.quoteIdentifier(table)};`;
+  }
+
+  buildCreateTableSql(draft: TableDesignDraft): string {
+    const target = `${this.quoteIdentifier(draft.database)}.${this.quoteIdentifier(draft.tableName.trim())}`;
+    const lines: string[] = [];
+
+    for (const col of draft.columns) {
+      if (!col.name.trim() || !col.type.trim()) continue;
+      lines.push(`  ${this.buildColumnDefinition(col)}`);
+    }
+
+    const pkCols = draft.columns.filter((c) => c.isPrimaryKey && c.name.trim());
+    if (pkCols.length > 0) {
+      lines.push(`  PRIMARY KEY (${pkCols.map((c) => this.quoteIdentifier(c.name.trim())).join(', ')})`);
+    }
+
+    for (const idx of draft.indexes) {
+      if (!idx.name.trim() || idx.columns.length === 0) continue;
+      lines.push(`  ${this.buildIndexDefinition(idx)}`);
+    }
+
+    for (const fk of draft.foreignKeys) {
+      if (!fk.name.trim() || !fk.columnName || !fk.referencedTable || !fk.referencedColumn) continue;
+      lines.push(`  ${this.buildForeignKeyDefinition(fk)}`);
+    }
+
+    const tableOpts: string[] = [];
+    if (draft.engine?.trim()) tableOpts.push(`ENGINE=${draft.engine.trim()}`);
+    if (draft.charset?.trim()) tableOpts.push(`DEFAULT CHARSET=${draft.charset.trim()}`);
+    if (draft.collation?.trim()) tableOpts.push(`COLLATE=${draft.collation.trim()}`);
+    if (draft.comment.trim()) tableOpts.push(`COMMENT='${escapeSqlString(draft.comment.trim())}'`);
+
+    const suffix = tableOpts.length > 0 ? ` ${tableOpts.join(' ')}` : '';
+    return `CREATE TABLE ${target} (\n${lines.join(',\n')}\n)${suffix};`;
+  }
+
+  buildAlterTableSql(original: TableDetails, draft: TableDesignDraft): string[] {
+    const db = this.quoteIdentifier(draft.database);
+    const origTarget = `${db}.${this.quoteIdentifier(original.table)}`;
+    const clauses: string[] = [];
+
+    const origColMap = new Map(original.columns.map((c) => [c.name, c]));
+    const origIdxMap = new Map(original.indexes.filter((i) => !i.isPrimary).map((i) => [i.name, i]));
+    const origFkMap = new Map(original.foreignKeys.map((fk) => [fk.name, fk]));
+
+    const draftColByOrig = new Map(
+      draft.columns.filter((c) => c.originalName).map((c) => [c.originalName!, c])
+    );
+    const draftIdxByOrig = new Map(
+      draft.indexes.filter((i) => i.originalName).map((i) => [i.originalName!, i])
+    );
+    const draftFkByOrig = new Map(
+      draft.foreignKeys.filter((fk) => fk.originalName).map((fk) => [fk.originalName!, fk])
+    );
+
+    const fkChanged = (orig: TableDetails['foreignKeys'][number], next: EditableForeignKey) =>
+      orig.name !== next.name.trim() ||
+      orig.columnName !== next.columnName ||
+      orig.referencedDatabase !== next.referencedDatabase ||
+      orig.referencedTable !== next.referencedTable ||
+      orig.referencedColumn !== next.referencedColumn ||
+      orig.onUpdate.toUpperCase() !== next.onUpdate.toUpperCase() ||
+      orig.onDelete.toUpperCase() !== next.onDelete.toUpperCase();
+
+    const idxChanged = (orig: TableDetails['indexes'][number], next: EditableIndex) => {
+      if (orig.name !== next.name.trim()) return true;
+      if (orig.isUnique !== next.isUnique) return true;
+      if ((orig.type || 'BTREE').toUpperCase() !== (next.type || 'BTREE').toUpperCase()) return true;
+      if ((orig.comment ?? '') !== next.comment.trim()) return true;
+      if (orig.columns.length !== next.columns.length) return true;
+      return orig.columns.some(
+        (c, i) =>
+          c.columnName !== next.columns[i].columnName ||
+          (c.subPart ?? undefined) !== (next.columns[i].subPart ?? undefined)
+      );
+    };
+
+    const colChanged = (orig: TableDetails['columns'][number], next: EditableColumn) =>
+      orig.name !== next.name.trim() ||
+      orig.nativeType.toLowerCase() !== next.type.trim().toLowerCase() ||
+      orig.nullable !== next.nullable ||
+      (orig.defaultValue ?? null) !== (next.defaultValue ?? null) ||
+      orig.isAutoIncrement !== next.isAutoIncrement ||
+      (orig.comment ?? '') !== next.comment.trim();
+
+    // 1. Drop removed/modified foreign keys
+    for (const [name, origFk] of origFkMap) {
+      const nextFk = draftFkByOrig.get(name);
+      if (!nextFk || fkChanged(origFk, nextFk)) {
+        clauses.push(`DROP FOREIGN KEY ${this.quoteIdentifier(name)}`);
+      }
+    }
+
+    // 2. Drop removed/modified indexes
+    for (const [name, origIdx] of origIdxMap) {
+      const nextIdx = draftIdxByOrig.get(name);
+      if (!nextIdx || idxChanged(origIdx, nextIdx)) {
+        clauses.push(`DROP INDEX ${this.quoteIdentifier(name)}`);
+      }
+    }
+
+    // 3. Drop removed columns
+    for (const name of origColMap.keys()) {
+      if (!draftColByOrig.has(name)) {
+        clauses.push(`DROP COLUMN ${this.quoteIdentifier(name)}`);
+      }
+    }
+
+    // 4. Primary key changes
+    const origPk = original.columns.filter((c) => c.isPrimaryKey).map((c) => c.name);
+    const nextPk = draft.columns.filter((c) => c.isPrimaryKey && c.name.trim()).map((c) => c.name.trim());
+    const pkChanged =
+      origPk.length !== nextPk.length || origPk.some((name, i) => name !== nextPk[i]);
+    if (pkChanged) {
+      if (origPk.length > 0) {
+        clauses.push('DROP PRIMARY KEY');
+      }
+      if (nextPk.length > 0) {
+        clauses.push(`ADD PRIMARY KEY (${nextPk.map((n) => this.quoteIdentifier(n)).join(', ')})`);
+      }
+    }
+
+    // 5. Add new columns
+    for (const col of draft.columns) {
+      if (!col.originalName && col.name.trim() && col.type.trim()) {
+        clauses.push(`ADD COLUMN ${this.buildColumnDefinition(col)}`);
+      }
+    }
+
+    // 6. Modify / rename existing columns
+    for (const col of draft.columns) {
+      if (!col.originalName) continue;
+      const origCol = origColMap.get(col.originalName);
+      if (!origCol || !colChanged(origCol, col)) continue;
+      if (origCol.name !== col.name.trim()) {
+        clauses.push(
+          `CHANGE COLUMN ${this.quoteIdentifier(origCol.name)} ${this.buildColumnDefinition(col)}`
+        );
+      } else {
+        clauses.push(`MODIFY COLUMN ${this.buildColumnDefinition(col)}`);
+      }
+    }
+
+    // 7. Add new/modified indexes
+    for (const idx of draft.indexes) {
+      if (!idx.name.trim() || idx.columns.length === 0) continue;
+      const origIdx = idx.originalName ? origIdxMap.get(idx.originalName) : undefined;
+      if (!origIdx || idxChanged(origIdx, idx)) {
+        clauses.push(`ADD ${this.buildIndexDefinition(idx)}`);
+      }
+    }
+
+    // 8. Add new/modified foreign keys
+    for (const fk of draft.foreignKeys) {
+      if (!fk.name.trim() || !fk.columnName || !fk.referencedTable || !fk.referencedColumn) continue;
+      const origFk = fk.originalName ? origFkMap.get(fk.originalName) : undefined;
+      if (!origFk || fkChanged(origFk, fk)) {
+        clauses.push(`ADD ${this.buildForeignKeyDefinition(fk)}`);
+      }
+    }
+
+    // 9. Table options
+    if (draft.engine?.trim() && draft.engine.trim() !== (original.engine ?? '')) {
+      clauses.push(`ENGINE=${draft.engine.trim()}`);
+    }
+    if (draft.comment.trim() !== (original.comment ?? '')) {
+      clauses.push(`COMMENT='${escapeSqlString(draft.comment.trim())}'`);
+    }
+    if (draft.collation?.trim() && draft.collation.trim() !== (original.collation ?? '')) {
+      const cs = draft.charset?.trim() ? `CHARACTER SET ${draft.charset.trim()} ` : '';
+      clauses.push(`CONVERT TO ${cs}COLLATE ${draft.collation.trim()}`);
+    }
+
+    // 10. Rename table
+    const nextTableName = draft.tableName.trim();
+    if (nextTableName && nextTableName !== original.table) {
+      clauses.push(`RENAME TO ${db}.${this.quoteIdentifier(nextTableName)}`);
+    }
+
+    if (clauses.length === 0) {
+      return [];
+    }
+    return [`ALTER TABLE ${origTarget}\n  ${clauses.join(',\n  ')};`];
   }
 
   formatLiteral(value: CellValue): string {

@@ -34,6 +34,10 @@
         {
           "id": "datagrid.explorer",
           "name": "Database Explorer"
+        },
+        {
+          "id": "datagrid.history",
+          "name": "Query History"
         }
       ],
       "datagrid-panel": [
@@ -144,6 +148,36 @@
         "command": "datagrid.openTable",
         "title": "DataGrid: Open Table",
         "icon": "$(table)"
+      },
+      {
+        "command": "datagrid.copyTables",
+        "title": "DataGrid: Copy Table(s) to Database...",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "datagrid.exportDump",
+        "title": "DataGrid: Export with mysqldump...",
+        "icon": "$(export)"
+      },
+      {
+        "command": "datagrid.importDump",
+        "title": "DataGrid: Import with mysql...",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "datagrid.goToObject",
+        "title": "DataGrid: Go to Table / Object",
+        "icon": "$(search)"
+      },
+      {
+        "command": "datagrid.clearHistory",
+        "title": "DataGrid: Clear Query History",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "datagrid.openHistoryEntry",
+        "title": "DataGrid: Open History Query",
+        "icon": "$(go-to-file)"
       }
     ],
     "keybindings": [
@@ -205,9 +239,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "datagrid.refresh",
+          "command": "datagrid.goToObject",
           "when": "view == datagrid.explorer",
           "group": "navigation@2"
+        },
+        {
+          "command": "datagrid.refresh",
+          "when": "view == datagrid.explorer",
+          "group": "navigation@3"
+        },
+        {
+          "command": "datagrid.clearHistory",
+          "when": "view == datagrid.history",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
@@ -247,14 +291,39 @@
           "group": "1_database@1"
         },
         {
+          "command": "datagrid.copyTables",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "2_tools@1"
+        },
+        {
+          "command": "datagrid.exportDump",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "2_tools@2"
+        },
+        {
+          "command": "datagrid.importDump",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "2_tools@3"
+        },
+        {
           "command": "datagrid.refresh",
           "when": "view == datagrid.explorer && viewItem == database",
-          "group": "1_database@2"
+          "group": "3_refresh@1"
         },
         {
           "command": "datagrid.openTable",
           "when": "view == datagrid.explorer && viewItem == table",
           "group": "0_open@1"
+        },
+        {
+          "command": "datagrid.copyTables",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "2_tools@1"
+        },
+        {
+          "command": "datagrid.exportDump",
+          "when": "view == datagrid.explorer && viewItem == table",
+          "group": "2_tools@2"
         },
         {
           "command": "datagrid.showDDL",

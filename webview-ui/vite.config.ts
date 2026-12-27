@@ -15,6 +15,8 @@ export default defineConfig({
         connection: resolve(__dirname, 'src/entries/connection.tsx'),
         results: resolve(__dirname, 'src/entries/results.tsx'),
         tableEditor: resolve(__dirname, 'src/entries/tableEditor.tsx'),
+        transfer: resolve(__dirname, 'src/entries/transfer.tsx'),
+        dump: resolve(__dirname, 'src/entries/dump.tsx'),
       },
       output: {
         entryFileNames: '[name].js',

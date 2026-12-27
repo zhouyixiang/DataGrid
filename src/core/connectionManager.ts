@@ -307,6 +307,55 @@ export class ConnectionManager {
     this.emitChange();
   }
 
+  getTunnelEndpoint(id: string): { host: string; port: number } | undefined {
+    const tunnel = this.activeConnections.get(id)?.tunnel;
+    if (!tunnel) {
+      return undefined;
+    }
+    return { host: tunnel.localHost, port: tunnel.localPort };
+  }
+
+  /**
+   * Resolves a TCP endpoint reachable by native CLI tools (`mysqldump` / `mysql`).
+   * If the connection uses SSH, reuses its active tunnel or opens a temporary one
+   * for the duration of `fn` and tears it down afterwards.
+   */
+  async withResolvedEndpoint<T>(
+    id: string,
+    fn: (endpoint: { host: string; port: number }, config: ConnectionConfig, secrets: ConnectionSecrets) => Promise<T>
+  ): Promise<T> {
+    const config = this.getConnection(id);
+    if (!config) {
+      throw new Error(`Connection not found: "${id}"`);
+    }
+    const secrets = await this.getSecrets(id);
+    const existingTunnel = this.getTunnelEndpoint(id);
+    if (existingTunnel) {
+      return fn(existingTunnel, config, secrets);
+    }
+
+    if (!config.ssh.enabled) {
+      return fn({ host: config.host, port: config.port }, config, secrets);
+    }
+
+    const tempTunnel = await this.tunnelFactory(
+      config.ssh,
+      secrets,
+      config.host,
+      config.port,
+      config.connectTimeoutMs
+    );
+    try {
+      return await fn(
+        { host: tempTunnel.localHost, port: tempTunnel.localPort },
+        config,
+        secrets
+      );
+    } finally {
+      await tempTunnel.close().catch(() => undefined);
+    }
+  }
+
   async dispose(): Promise<void> {
     const ids = Array.from(this.activeConnections.keys());
     await Promise.all(ids.map((id) => this.disconnect(id)));

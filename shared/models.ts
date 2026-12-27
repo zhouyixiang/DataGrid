@@ -321,3 +321,56 @@ export interface ChangesetPreview {
   statements: ParameterizedStatement[];
   warnings: string[];
 }
+
+export type TransferMode = 'structure_and_data' | 'structure_only' | 'data_only';
+
+export type TransferConflictStrategy = 'fail' | 'drop_recreate' | 'truncate' | 'append';
+
+export interface TableTransferItem {
+  sourceTable: string;
+  targetTable: string;
+}
+
+export interface TableTransferRequest {
+  sourceConnectionId: string;
+  sourceDatabase: string;
+  targetConnectionId: string;
+  targetDatabase: string;
+  tables: TableTransferItem[];
+  mode: TransferMode;
+  conflictStrategy: TransferConflictStrategy;
+  disableForeignKeyChecks: boolean;
+  resetAutoIncrement: boolean;
+  batchSize: number;
+}
+
+export interface TableTransferProgress {
+  table: string;
+  tableIndex: number;
+  totalTables: number;
+  rowsCopied: number;
+  status: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+  message: string;
+}
+
+export interface MysqldumpOptions {
+  database: string;
+  tables: string[];
+  mode: TransferMode;
+  singleTransaction: boolean;
+  routines: boolean;
+  triggers: boolean;
+  events: boolean;
+  addDropTable: boolean;
+  hexBlob: boolean;
+  disableGtidPurged: boolean;
+  gzip: boolean;
+  extraArgs: string;
+}
+
+export interface MysqlImportOptions {
+  database: string;
+  force: boolean;
+  charset: string;
+  extraArgs: string;
+}

@@ -6,17 +6,24 @@ import {
   ExecutionEngine,
   isMutatingStatement,
 } from './core/executionEngine.js';
+import { MetadataCache } from './core/metadataCache.js';
 import { QueryHistoryStore } from './core/queryHistory.js';
 import { createDefaultDriverRegistry } from './drivers/registry.js';
+import { SqlCompletionProvider } from './language/completionProvider.js';
+import { SqlHoverProvider } from './language/hoverProvider.js';
 import { ConnectionPanel } from './ui/connectionPanel.js';
+import { DumpPanel } from './ui/dumpPanel.js';
 import {
   DatabaseExplorerProvider,
   explorerNodeToObjectRef,
   type ExplorerNode,
 } from './ui/explorerProvider.js';
+import { QueryHistoryProvider } from './ui/historyProvider.js';
 import { ResultsViewProvider } from './ui/resultsView.js';
 import { StatusBarController } from './ui/statusBar.js';
 import { TableEditorPanel } from './ui/tableEditorPanel.js';
+import { TransferPanel } from './ui/transferPanel.js';
+import type { QueryExecutionLogEntry } from '../shared/models.js';
 
 let activeManager: ConnectionManager | undefined;
 
@@ -99,10 +106,12 @@ export function activate(context: vscode.ExtensionContext): void {
   activeManager = connectionManager;
 
   const historyStore = new QueryHistoryStore(context.globalState);
+  const metadataCache = new MetadataCache(connectionManager);
   const consoleManager = new ConsoleManager(connectionManager);
   const executionEngine = new ExecutionEngine(connectionManager, historyStore);
 
   const explorerProvider = new DatabaseExplorerProvider(connectionManager);
+  const historyProvider = new QueryHistoryProvider(historyStore);
   const resultsView = new ResultsViewProvider(
     context.extensionUri,
     executionEngine,
@@ -116,11 +125,27 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
   });
 
+  const historyTreeView = vscode.window.createTreeView('datagrid.history', {
+    treeDataProvider: historyProvider,
+  });
+
+  const completionProvider = new SqlCompletionProvider(consoleManager, metadataCache);
+  const hoverProvider = new SqlHoverProvider(consoleManager, metadataCache);
+
   context.subscriptions.push(
     treeView,
+    historyTreeView,
     explorerProvider,
+    historyProvider,
     resultsView,
     statusBar,
+    vscode.languages.registerCompletionItemProvider(
+      { language: 'sql' },
+      completionProvider,
+      '.',
+      ' '
+    ),
+    vscode.languages.registerHoverProvider({ language: 'sql' }, hoverProvider),
     vscode.window.registerWebviewViewProvider('datagrid.resultsView', resultsView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -181,8 +206,138 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('datagrid.refresh', (node?: ExplorerNode) => {
+      if (!node) {
+        metadataCache.invalidate();
+      } else if (node.kind === 'connection') {
+        metadataCache.invalidate(node.connection.id);
+      } else if (node.kind === 'database') {
+        metadataCache.invalidate(node.connectionId, node.database);
+      } else if (node.kind === 'table') {
+        metadataCache.invalidate(node.connectionId, node.table.database, node.table.name);
+      }
       explorerProvider.refresh(node);
     }),
+
+    vscode.commands.registerCommand('datagrid.copyTables', (node?: ExplorerNode) => {
+      if (node?.kind === 'database') {
+        TransferPanel.open(context.extensionUri, connectionManager, registry, {
+          sourceConnectionId: node.connectionId,
+          sourceDatabase: node.database,
+          preselectedTables: [],
+        });
+      } else if (node?.kind === 'table') {
+        TransferPanel.open(context.extensionUri, connectionManager, registry, {
+          sourceConnectionId: node.connectionId,
+          sourceDatabase: node.table.database,
+          preselectedTables: [node.table.name],
+        });
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.exportDump', (node?: ExplorerNode) => {
+      if (node?.kind === 'database') {
+        DumpPanel.open(context.extensionUri, connectionManager, {
+          mode: 'export',
+          connectionId: node.connectionId,
+          database: node.database,
+        });
+      } else if (node?.kind === 'table') {
+        DumpPanel.open(context.extensionUri, connectionManager, {
+          mode: 'export',
+          connectionId: node.connectionId,
+          database: node.table.database,
+          preselectedTables: [node.table.name],
+        });
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.importDump', (node?: ExplorerNode) => {
+      if (node?.kind === 'database') {
+        DumpPanel.open(context.extensionUri, connectionManager, {
+          mode: 'import',
+          connectionId: node.connectionId,
+          database: node.database,
+        });
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.goToObject', async () => {
+      const activeId = connectionManager.getActiveConnectionId();
+      if (!activeId) {
+        void vscode.window.showInformationMessage('DataGrid: Connect to a database first.');
+        return;
+      }
+      const conn = connectionManager.getConnection(activeId);
+      const cached = metadataCache.listCachedObjects(activeId);
+      let objects = cached;
+      if (objects.length === 0 && conn?.defaultDatabase) {
+        await connectionManager.connect(activeId);
+        const [tables, views, routines] = await Promise.all([
+          metadataCache.getTables(activeId, conn.defaultDatabase),
+          metadataCache.getViews(activeId, conn.defaultDatabase),
+          metadataCache.getRoutines(activeId, conn.defaultDatabase),
+        ]);
+        objects = [
+          ...tables.map((t) => ({ kind: 'table' as const, database: conn.defaultDatabase!, name: t.name })),
+          ...views.map((v) => ({ kind: 'view' as const, database: conn.defaultDatabase!, name: v.name })),
+          ...routines.map((r) => ({ kind: r.type, database: conn.defaultDatabase!, name: r.name })),
+        ];
+      }
+
+      const picked = await vscode.window.showQuickPick(
+        objects.map((o) => ({
+          label: `$(${o.kind === 'table' ? 'table' : o.kind === 'view' ? 'eye' : 'symbol-method'}) ${o.name}`,
+          description: `${o.database} · ${o.kind}`,
+          obj: o,
+        })),
+        { placeHolder: 'Go to Table / View / Routine' }
+      );
+      if (!picked) return;
+      if (picked.obj.kind === 'table') {
+        TableEditorPanel.open(
+          context.extensionUri,
+          connectionManager,
+          registry,
+          activeId,
+          picked.obj.database,
+          picked.obj.name
+        );
+      } else {
+        const session = await connectionManager.connect(activeId);
+        const ddl = await session.getObjectDDL({
+          type: picked.obj.kind,
+          database: picked.obj.database,
+          name: picked.obj.name,
+        });
+        const doc = await vscode.workspace.openTextDocument({
+          language: 'sql',
+          content: `-- DDL for ${picked.obj.database}.${picked.obj.name}\n${ddl};\n`,
+        });
+        await vscode.window.showTextDocument(doc, { preview: true });
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.clearHistory', async () => {
+      await historyStore.clear();
+    }),
+
+    vscode.commands.registerCommand(
+      'datagrid.openHistoryEntry',
+      async (entry?: QueryExecutionLogEntry) => {
+        if (!entry) return;
+        const doc = await vscode.workspace.openTextDocument({
+          language: 'sql',
+          content: `${entry.sql};\n`,
+        });
+        consoleManager.bind(doc.uri.toString(), {
+          connectionId: entry.connectionId,
+          database: entry.database,
+          txMode: 'auto',
+          inTransaction: false,
+        });
+        await vscode.window.showTextDocument(doc);
+      }
+    ),
 
     vscode.commands.registerCommand('datagrid.openTable', (node?: ExplorerNode) => {
       if (node?.kind !== 'table') {

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   CellValue,
   ChangesetPreview,
@@ -449,136 +449,142 @@ export function TableEditor() {
                 </button>
               </form>
 
-              <DataGrid
-                columns={columns()}
-                columnDetails={det().columns}
-                rows={displayRows()}
-                rowOffset={pageIndex() * pageSize()}
-                pageKey={pageIndex()}
-                defaultTableName={`${det().database}.${det().table}`}
-                allowFullExport={true}
-                editable={!readOnly()}
-                isRowInserted={(r) => r >= originalRows().length}
-                isRowDeleted={(r) => deletedRows().has(r)}
-                isCellEdited={(r, c) => Boolean(editedCells().get(r) && c in editedCells().get(r)!)}
-                onCellChange={handleCellChange}
-                onRevertCell={revertSingleCell}
-                onActiveCellChange={(row, col) => setActiveCell({ row, col })}
-                onCopyFormatted={handleCopy}
-                onExport={handleExport}
-                extraToolbar={() => (
-                  <>
-                    <Show when={!readOnly()}>
-                      <div class="dg-toolbar-group">
-                        <button type="button" class="dg-tool-btn" onClick={addRow}>
-                          + Add
-                        </button>
-                        <button
-                          type="button"
-                          class="dg-tool-btn"
-                          disabled={!activeCell()}
-                          onClick={cloneSelectedRow}
-                        >
-                          Clone
-                        </button>
-                        <button
-                          type="button"
-                          class="dg-tool-btn"
-                          disabled={!activeCell()}
-                          onClick={deleteSelectedRow}
-                        >
-                          - Delete
-                        </button>
-                        <button
-                          type="button"
-                          class="dg-tool-btn"
-                          disabled={!activeCell()}
-                          onClick={setActiveCellNull}
-                        >
-                          NULL
-                        </button>
-                      </div>
-                      <Show when={pendingChangeCount() > 0}>
+              <ErrorBoundary
+                fallback={(err) => (
+                  <div class="dg-error-box">Grid render error: {String(err)}</div>
+                )}
+              >
+                <DataGrid
+                  columns={columns()}
+                  columnDetails={det().columns}
+                  rows={displayRows()}
+                  rowOffset={pageIndex() * pageSize()}
+                  pageKey={pageIndex()}
+                  defaultTableName={`${det().database}.${det().table}`}
+                  allowFullExport={true}
+                  editable={!readOnly()}
+                  isRowInserted={(r) => r >= originalRows().length}
+                  isRowDeleted={(r) => deletedRows().has(r)}
+                  isCellEdited={(r, c) => Boolean(editedCells().get(r) && c in editedCells().get(r)!)}
+                  onCellChange={handleCellChange}
+                  onRevertCell={revertSingleCell}
+                  onActiveCellChange={(row, col) => setActiveCell({ row, col })}
+                  onCopyFormatted={handleCopy}
+                  onExport={handleExport}
+                  extraToolbar={() => (
+                    <>
+                      <Show when={!readOnly()}>
                         <div class="dg-toolbar-group">
+                          <button type="button" class="dg-tool-btn" onClick={addRow}>
+                            + Add
+                          </button>
                           <button
                             type="button"
                             class="dg-tool-btn"
-                            onClick={() => void handlePreviewDml('preview')}
+                            disabled={!activeCell()}
+                            onClick={cloneSelectedRow}
                           >
-                            Preview DML
+                            Clone
                           </button>
                           <button
                             type="button"
-                            class="dg-tool-btn primary"
-                            disabled={busy()}
-                            onClick={() => void handlePreviewDml('confirm')}
+                            class="dg-tool-btn"
+                            disabled={!activeCell()}
+                            onClick={deleteSelectedRow}
                           >
-                            Submit ({pendingChangeCount()})
+                            - Delete
                           </button>
-                          <button type="button" class="dg-tool-btn" onClick={revertChanges}>
-                            Revert
+                          <button
+                            type="button"
+                            class="dg-tool-btn"
+                            disabled={!activeCell()}
+                            onClick={setActiveCellNull}
+                          >
+                            NULL
                           </button>
                         </div>
+                        <Show when={pendingChangeCount() > 0}>
+                          <div class="dg-toolbar-group">
+                            <button
+                              type="button"
+                              class="dg-tool-btn"
+                              onClick={() => void handlePreviewDml('preview')}
+                            >
+                              Preview DML
+                            </button>
+                            <button
+                              type="button"
+                              class="dg-tool-btn primary"
+                              disabled={busy()}
+                              onClick={() => void handlePreviewDml('confirm')}
+                            >
+                              Submit ({pendingChangeCount()})
+                            </button>
+                            <button type="button" class="dg-tool-btn" onClick={revertChanges}>
+                              Revert
+                            </button>
+                          </div>
+                        </Show>
                       </Show>
-                    </Show>
 
-                    <div class="dg-toolbar-group">
-                      <button
-                        type="button"
-                        class="dg-tool-btn"
-                        disabled={busy() || pageIndex() === 0}
-                        onClick={() => void loadPage(0, appliedWhere(), appliedOrderBy(), pageSize())}
-                      >
-                        «
-                      </button>
-                      <button
-                        type="button"
-                        class="dg-tool-btn"
-                        disabled={busy() || pageIndex() === 0}
-                        onClick={() =>
-                          void loadPage(pageIndex() - 1, appliedWhere(), appliedOrderBy(), pageSize())
-                        }
-                      >
-                        ‹
-                      </button>
-                      <span class="dg-meta">Page {pageIndex() + 1}</span>
-                      <button
-                        type="button"
-                        class="dg-tool-btn"
-                        disabled={busy() || originalRows().length < pageSize()}
-                        onClick={() =>
-                          void loadPage(pageIndex() + 1, appliedWhere(), appliedOrderBy(), pageSize())
-                        }
-                      >
-                        ›
-                      </button>
-                      <select
-                        aria-label="Rows per page"
-                        value={String(pageSize())}
-                        onChange={(e) => {
-                          const next = Number.parseInt(e.currentTarget.value, 10) || 500;
-                          void loadPage(0, appliedWhere(), appliedOrderBy(), next);
-                        }}
-                      >
-                        <option value="100">100</option>
-                        <option value="500">500</option>
-                        <option value="1000">1000</option>
-                      </select>
-                      <button
-                        type="button"
-                        class="dg-tool-btn"
-                        disabled={busy()}
-                        onClick={() =>
-                          void loadPage(pageIndex(), appliedWhere(), appliedOrderBy(), pageSize())
-                        }
-                      >
-                        Refresh
-                      </button>
-                      <span class="dg-meta">{durationMs()} ms</span>
-                    </div>
-                  </>
-                )}
-              />
+                      <div class="dg-toolbar-group">
+                        <button
+                          type="button"
+                          class="dg-tool-btn"
+                          disabled={busy() || pageIndex() === 0}
+                          onClick={() => void loadPage(0, appliedWhere(), appliedOrderBy(), pageSize())}
+                        >
+                          «
+                        </button>
+                        <button
+                          type="button"
+                          class="dg-tool-btn"
+                          disabled={busy() || pageIndex() === 0}
+                          onClick={() =>
+                            void loadPage(pageIndex() - 1, appliedWhere(), appliedOrderBy(), pageSize())
+                          }
+                        >
+                          ‹
+                        </button>
+                        <span class="dg-meta">Page {pageIndex() + 1}</span>
+                        <button
+                          type="button"
+                          class="dg-tool-btn"
+                          disabled={busy() || originalRows().length < pageSize()}
+                          onClick={() =>
+                            void loadPage(pageIndex() + 1, appliedWhere(), appliedOrderBy(), pageSize())
+                          }
+                        >
+                          ›
+                        </button>
+                        <select
+                          aria-label="Rows per page"
+                          value={String(pageSize())}
+                          onChange={(e) => {
+                            const next = Number.parseInt(e.currentTarget.value, 10) || 500;
+                            void loadPage(0, appliedWhere(), appliedOrderBy(), next);
+                          }}
+                        >
+                          <option value="100">100</option>
+                          <option value="500">500</option>
+                          <option value="1000">1000</option>
+                        </select>
+                        <button
+                          type="button"
+                          class="dg-tool-btn"
+                          disabled={busy()}
+                          onClick={() =>
+                            void loadPage(pageIndex(), appliedWhere(), appliedOrderBy(), pageSize())
+                          }
+                        >
+                          Refresh
+                        </button>
+                        <span class="dg-meta">{durationMs()} ms</span>
+                      </div>
+                    </>
+                  )}
+                />
+              </ErrorBoundary>
             </Show>
 
             {/* STRUCTURE TAB (with Column <-> Composite Index mapping badges!) */}

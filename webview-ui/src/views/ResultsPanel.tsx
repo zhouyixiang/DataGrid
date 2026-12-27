@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   CellValue,
   ExportOptions,
@@ -255,30 +255,36 @@ export function ResultsPanel() {
                     </div>
                   }
                 >
-                  <DataGrid
-                    columns={tab().result!.columns}
-                    rows={tab().result!.rows}
-                    defaultTableName={tab().result!.columns[0]?.table ?? 'results'}
-                    onCopyFormatted={handleCopy}
-                    onExport={(cols, rows, scope, opts) =>
-                      handleExport(tab().id, cols, rows, scope, opts)
-                    }
-                    extraToolbar={() => (
-                      <span class="dg-meta">
-                        {tab().connectionName}
-                        {tab().database ? ` / ${tab().database}` : ''} ·{' '}
-                        {tab().result!.durationMs} ms
-                        <Show when={tab().appliedLimit !== undefined}>
-                          {' · '}
-                          <span class={tab().hasMoreRows ? 'dg-status-cancelled' : ''}>
-                            {tab().hasMoreRows
-                              ? `Limited to ${tab().appliedLimit} rows (more available)`
-                              : `Limit: ${tab().appliedLimit}`}
-                          </span>
-                        </Show>
-                      </span>
+                  <ErrorBoundary
+                    fallback={(err) => (
+                      <div class="dg-error-box">Grid render error: {String(err)}</div>
                     )}
-                  />
+                  >
+                    <DataGrid
+                      columns={tab().result!.columns}
+                      rows={tab().result!.rows}
+                      defaultTableName={tab().result!.columns[0]?.table ?? 'results'}
+                      onCopyFormatted={handleCopy}
+                      onExport={(cols, rows, scope, opts) =>
+                        handleExport(tab().id, cols, rows, scope, opts)
+                      }
+                      extraToolbar={() => (
+                        <span class="dg-meta">
+                          {tab().connectionName}
+                          {tab().database ? ` / ${tab().database}` : ''} ·{' '}
+                          {tab().result!.durationMs} ms
+                          <Show when={tab().appliedLimit !== undefined}>
+                            {' · '}
+                            <span class={tab().hasMoreRows ? 'dg-status-cancelled' : ''}>
+                              {tab().hasMoreRows
+                                ? `Limited to ${tab().appliedLimit} rows (more available)`
+                                : `Limit: ${tab().appliedLimit}`}
+                            </span>
+                          </Show>
+                        </span>
+                      )}
+                    />
+                  </ErrorBoundary>
                 </Show>
               </Show>
             </Show>

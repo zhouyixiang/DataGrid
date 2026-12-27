@@ -398,7 +398,7 @@ export class MySqlSession implements IDbSession {
 
   async cancelCurrentQuery(): Promise<void> {
     const tid = this.connection.threadId;
-    if (!tid) {
+    if (!tid || !Number.isInteger(tid) || tid <= 0) {
       return;
     }
     const control = await mysql.createConnection({
@@ -406,7 +406,7 @@ export class MySqlSession implements IDbSession {
       database: undefined,
     });
     try {
-      await control.query('KILL QUERY ?', [tid]);
+      await control.query(`KILL QUERY ${tid}`);
     } finally {
       await control.end().catch(() => undefined);
     }

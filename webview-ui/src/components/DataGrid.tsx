@@ -216,6 +216,12 @@ export function DataGrid(props: DataGridProps) {
   const [exportBom, setExportBom] = createSignal(true);
   const [exportBusy, setExportBusy] = createSignal(false);
 
+  const headerDetailForCol = (colIdx: number): ColumnInfo | undefined => {
+    const col = props.columns[colIdx];
+    if (!col || !props.columnDetails) return undefined;
+    return props.columnDetails.find((d) => d.name === col.name);
+  };
+
   const getColWidth = (idx: number): number => {
     const custom = colWidths()[idx];
     if (custom) {
@@ -594,12 +600,6 @@ export function DataGrid(props: DataGridProps) {
     if (!act) return undefined;
     return props.columns[act.col];
   });
-
-  const headerDetailForCol = (colIdx: number): ColumnInfo | undefined => {
-    const col = props.columns[colIdx];
-    if (!col || !props.columnDetails) return undefined;
-    return props.columnDetails.find((d) => d.name === col.name);
-  };
 
   const headerOffsetWidth = () => (rotated() ? ROTATED_HEADER_WIDTH : ROW_NUM_WIDTH);
   const totalWidth = () => headerOffsetWidth() + colVirtualizer.getTotalSize();

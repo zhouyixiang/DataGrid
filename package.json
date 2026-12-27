@@ -36,6 +36,10 @@
           "name": "Database Explorer"
         },
         {
+          "id": "datagrid.consoles",
+          "name": "Query Consoles"
+        },
+        {
           "id": "datagrid.history",
           "name": "Query History"
         }
@@ -213,6 +217,25 @@
         "command": "datagrid.dropTable",
         "title": "DataGrid: Drop Table...",
         "icon": "$(trash)"
+      },
+      {
+        "command": "datagrid.openDefaultConsole",
+        "title": "DataGrid: Open Query Console",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "datagrid.renameConsole",
+        "title": "DataGrid: Rename Console...",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "datagrid.deleteConsole",
+        "title": "DataGrid: Delete Console",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "datagrid.runStatementAtOffset",
+        "title": "DataGrid: Run Statement"
       }
     ],
     "keybindings": [
@@ -287,9 +310,39 @@
           "command": "datagrid.clearHistory",
           "when": "view == datagrid.history",
           "group": "navigation@1"
+        },
+        {
+          "command": "datagrid.newQueryConsole",
+          "when": "view == datagrid.consoles",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
+        {
+          "command": "datagrid.openDefaultConsole",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "inline@1"
+        },
+        {
+          "command": "datagrid.openDefaultConsole",
+          "when": "view == datagrid.explorer && viewItem == database",
+          "group": "inline@1"
+        },
+        {
+          "command": "datagrid.newQueryConsole",
+          "when": "view == datagrid.consoles && viewItem == consoleConnection",
+          "group": "inline@1"
+        },
+        {
+          "command": "datagrid.renameConsole",
+          "when": "view == datagrid.consoles && viewItem == consoleFile",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "datagrid.deleteConsole",
+          "when": "view == datagrid.consoles && viewItem == consoleFile",
+          "group": "1_manage@2"
+        },
         {
           "command": "datagrid.connect",
           "when": "view == datagrid.explorer && viewItem == connection:disconnected",

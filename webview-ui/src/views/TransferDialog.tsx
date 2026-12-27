@@ -66,7 +66,17 @@ export function TransferDialog() {
       const p = payload as TableTransferProgress;
       setLogs((prev) => [...prev.slice(-100), `[${p.tableIndex}/${p.totalTables}] ${p.message}`]);
     });
-    onCleanup(off);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !running()) {
+        e.preventDefault();
+        void rpcCall('transfer/close');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => {
+      off();
+      window.removeEventListener('keydown', onKey);
+    });
   });
 
   const toggleTable = (name: string) => {

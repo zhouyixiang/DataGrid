@@ -289,10 +289,11 @@ export class DatabaseExplorerProvider implements vscode.TreeDataProvider<Explore
         );
 
         const idxSummary = formatColumnIndexSummary(col);
+        const nullDot = col.nullable ? '○' : '●';
         const nullLabel = col.nullable ? 'NULL' : 'NOT NULL';
         item.description = idxSummary
-          ? `${col.nativeType} ${nullLabel} · ${idxSummary}`
-          : `${col.nativeType} ${nullLabel}`;
+          ? `${nullDot} ${col.nativeType} · ${idxSummary}`
+          : `${nullDot} ${col.nativeType}`;
 
         const tip = new vscode.MarkdownString();
         tip.appendMarkdown(`**\`${col.name}\`** \`${col.nativeType}\` ${nullLabel}\n\n`);

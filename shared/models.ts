@@ -93,7 +93,7 @@ export type CanonicalType =
 export type CellValue =
   | { kind: 'null' }
   | {
-      kind: 'text' | 'number' | 'bigint' | 'decimal' | 'boolean' | 'datetime' | 'json';
+      kind: 'text' | 'number' | 'bigint' | 'decimal' | 'boolean' | 'datetime' | 'json' | 'expression';
       value: string;
     }
   | { kind: 'binary'; previewHex: string; byteLength: number };

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   CellValue,
   ChangesetPreview,
@@ -63,8 +63,9 @@ export function TableEditor() {
   const [insertedRows, setInsertedRows] = createSignal<InsertedRowState[]>([]);
   const [activeCell, setActiveCell] = createSignal<{ row: number; col: number } | null>(null);
 
-  // Preview DML modal
+  // Preview / Confirm DML modal
   const [previewData, setPreviewData] = createSignal<ChangesetPreview | null>(null);
+  const [previewMode, setPreviewMode] = createSignal<'preview' | 'confirm'>('preview');
 
   // Structure cross-highlighting
   const [highlightedIndex, setHighlightedIndex] = createSignal<string | null>(null);
@@ -91,6 +92,7 @@ export function TableEditor() {
       setPageSize(limit);
       setAppliedWhere(where);
       setAppliedOrderBy(orderBy);
+      setActiveCell(null);
       revertChanges();
     } catch (err) {
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -100,6 +102,15 @@ export function TableEditor() {
   };
 
   onMount(async () => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && previewData()) {
+        setPreviewData(null);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => window.removeEventListener('keydown', onKey));
+
     try {
       const init = await rpcCall<TableInitialData>('table/getInitialData');
       setConnectionName(init.connectionName);
@@ -205,6 +216,22 @@ export function TableEditor() {
     handleCellChange(act.row, act.col, { kind: 'null' });
   };
 
+  const revertSingleCell = (rowIndex: number, colIndex: number) => {
+    setEditedCells((prev) => {
+      const rowEdits = prev.get(rowIndex);
+      if (!rowEdits || !(colIndex in rowEdits)) return prev;
+      const next = new Map(prev);
+      const copy = { ...rowEdits };
+      delete copy[colIndex];
+      if (Object.keys(copy).length === 0) {
+        next.delete(rowIndex);
+      } else {
+        next.set(rowIndex, copy);
+      }
+      return next;
+    });
+  };
+
   const buildRowKey = (rowIndex: number): RowKey => {
     const orig = originalRows()[rowIndex] ?? [];
     const cols = columns();
@@ -252,13 +279,14 @@ export function TableEditor() {
     };
   };
 
-  const handlePreviewDml = async () => {
+  const handlePreviewDml = async (mode: 'preview' | 'confirm' = 'preview') => {
     const preview = await rpcCall<ChangesetPreview, { changeset: GridChangeset }>(
       'table/previewChanges',
       {
         changeset: buildChangeset(),
       }
     );
+    setPreviewMode(mode);
     setPreviewData(preview);
   };
 
@@ -423,7 +451,9 @@ export function TableEditor() {
 
               <DataGrid
                 columns={columns()}
+                columnDetails={det().columns}
                 rows={displayRows()}
+                pageKey={pageIndex()}
                 defaultTableName={`${det().database}.${det().table}`}
                 allowFullExport={true}
                 editable={!readOnly()}
@@ -431,6 +461,7 @@ export function TableEditor() {
                 isRowDeleted={(r) => deletedRows().has(r)}
                 isCellEdited={(r, c) => Boolean(editedCells().get(r) && c in editedCells().get(r)!)}
                 onCellChange={handleCellChange}
+                onRevertCell={revertSingleCell}
                 onActiveCellChange={(row, col) => setActiveCell({ row, col })}
                 onCopyFormatted={handleCopy}
                 onExport={handleExport}
@@ -471,7 +502,7 @@ export function TableEditor() {
                           <button
                             type="button"
                             class="dg-tool-btn"
-                            onClick={() => void handlePreviewDml()}
+                            onClick={() => void handlePreviewDml('preview')}
                           >
                             Preview DML
                           </button>
@@ -479,7 +510,7 @@ export function TableEditor() {
                             type="button"
                             class="dg-tool-btn primary"
                             disabled={busy()}
-                            onClick={() => void handleSubmitChanges()}
+                            onClick={() => void handlePreviewDml('confirm')}
                           >
                             Submit ({pendingChangeCount()})
                           </button>
@@ -591,6 +622,7 @@ export function TableEditor() {
                   <table class="dg-struct-table">
                     <thead>
                       <tr>
+                        <th>#</th>
                         <th>Name</th>
                         <th>Type</th>
                         <th>Nullable</th>
@@ -602,8 +634,9 @@ export function TableEditor() {
                     </thead>
                     <tbody>
                       <For each={det().columns}>
-                        {(col) => (
+                        {(col, idx) => (
                           <tr class={isColumnInHighlightedIndex(col.name) ? 'highlighted' : ''}>
+                            <td class="dg-meta">{idx()}</td>
                             <td>
                               <strong>{col.name}</strong>
                             </td>
@@ -779,7 +812,7 @@ export function TableEditor() {
               </div>
             </Show>
 
-            {/* DML Preview Modal */}
+            {/* DML Preview / Confirmation Modal */}
             <Show when={previewData()}>
               {(preview) => (
                 <div
@@ -791,7 +824,17 @@ export function TableEditor() {
                   }}
                 >
                   <div class="dg-modal">
-                    <h2>Preview SQL Changes ({preview().statements.length} statement(s))</h2>
+                    <h2>
+                      {previewMode() === 'confirm'
+                        ? `Confirm Submit Changes (${preview().statements.length} statement(s))`
+                        : `Preview SQL Changes (${preview().statements.length} statement(s))`}
+                    </h2>
+                    <Show when={previewMode() === 'confirm'}>
+                      <p class="dg-meta" style={{ margin: 0 }}>
+                        Review the generated DML statements below before executing them in a
+                        transaction on <strong>{det().database}.{det().table}</strong>.
+                      </p>
+                    </Show>
                     <Show when={preview().warnings.length > 0}>
                       <div class="dg-error-box" style={{ margin: 0 }}>
                         {preview().warnings.join('\n')}
@@ -808,7 +851,7 @@ export function TableEditor() {
                         class="btn btn-secondary"
                         onClick={() => setPreviewData(null)}
                       >
-                        Close
+                        Cancel (Esc)
                       </button>
                       <button
                         type="button"
@@ -816,7 +859,7 @@ export function TableEditor() {
                         disabled={busy()}
                         onClick={() => void handleSubmitChanges()}
                       >
-                        Submit Transaction
+                        {previewMode() === 'confirm' ? 'Confirm & Execute' : 'Submit Transaction'}
                       </button>
                     </div>
                   </div>

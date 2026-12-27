@@ -241,6 +241,10 @@ export class DumpPanel {
     this.rpc.handle('dump/cancel', () => {
       this.abortController?.abort();
     });
+
+    this.rpc.handle('dump/close', () => {
+      this.panel.dispose();
+    });
   }
 
   private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {

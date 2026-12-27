@@ -1,7 +1,17 @@
 import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js';
 import type {
   CellValue,
+  ColumnInfo,
   ExportFormat,
   ExportOptions,
   ExportScope,
@@ -10,7 +20,9 @@ import type {
 
 export interface DataGridProps {
   columns: QueryColumn[];
+  columnDetails?: ColumnInfo[];
   rows: CellValue[][];
+  pageKey?: number | string;
   defaultTableName?: string;
   allowFullExport?: boolean;
   editable?: boolean;
@@ -18,6 +30,7 @@ export interface DataGridProps {
   isRowDeleted?: (rowIndex: number) => boolean;
   isCellEdited?: (rowIndex: number, colIndex: number) => boolean;
   onCellChange?: (rowIndex: number, colIndex: number, value: CellValue) => void;
+  onRevertCell?: (rowIndex: number, colIndex: number) => void;
   onActiveCellChange?: (rowIndex: number, colIndex: number) => void;
   onCopyFormatted?: (
     columns: QueryColumn[],
@@ -46,6 +59,15 @@ const EXTRACTOR_OPTIONS: Array<{ value: ExportFormat; label: string }> = [
 
 const QUICK_COPY_FORMATS = EXTRACTOR_OPTIONS.filter((o) => o.value !== 'xlsx');
 
+const QUICK_EXPRESSIONS = [
+  'NOW()',
+  'CURRENT_TIMESTAMP',
+  'CURDATE()',
+  'UUID()',
+  'DEFAULT',
+  'NULL',
+];
+
 const ROW_HEIGHT = 24;
 const ROW_NUM_WIDTH = 48;
 const ROTATED_HEADER_WIDTH = 190;
@@ -53,9 +75,14 @@ const ROTATED_COL_WIDTH = 210;
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
+type EditorMode = 'text' | 'json' | 'expression' | 'hex';
+
 export function cellDisplayText(cell: CellValue | undefined): string {
   if (!cell || cell.kind === 'null') {
     return 'NULL';
+  }
+  if (cell.kind === 'expression') {
+    return cell.value;
   }
   if (cell.kind === 'binary') {
     return `0x${cell.previewHex}${cell.byteLength > cell.previewHex.length / 2 ? `… (${cell.byteLength}B)` : ''}`;
@@ -81,7 +108,11 @@ function isNumericCell(col: QueryColumn | undefined): boolean {
   );
 }
 
-function parseEditedValue(text: string, col: QueryColumn | undefined, previous: CellValue | undefined): CellValue {
+function parseEditedValue(
+  text: string,
+  col: QueryColumn | undefined,
+  previous: CellValue | undefined
+): CellValue {
   if (col?.canonicalType === 'bigint') {
     return { kind: 'bigint', value: text };
   }
@@ -94,14 +125,22 @@ function parseEditedValue(text: string, col: QueryColumn | undefined, previous: 
   if (col?.canonicalType === 'json') {
     return { kind: 'json', value: text };
   }
-  if (col?.canonicalType === 'datetime' || col?.canonicalType === 'date' || col?.canonicalType === 'time') {
+  if (
+    col?.canonicalType === 'datetime' ||
+    col?.canonicalType === 'date' ||
+    col?.canonicalType === 'time'
+  ) {
     return { kind: 'datetime', value: text };
   }
   if (col?.canonicalType === 'boolean') {
     return { kind: 'boolean', value: text };
   }
   if (previous?.kind === 'binary') {
-    return { kind: 'binary', previewHex: text.toUpperCase(), byteLength: Math.floor(text.length / 2) };
+    return {
+      kind: 'binary',
+      previewHex: text.toUpperCase(),
+      byteLength: Math.floor(text.length / 2),
+    };
   }
   return { kind: 'text', value: text };
 }
@@ -122,6 +161,7 @@ function defaultOptions(format: ExportFormat, tableName: string): ExportOptions 
 
 export function DataGrid(props: DataGridProps) {
   let scrollRef: HTMLDivElement | undefined;
+  let skipCommitOnBlur = false;
 
   const [rotated, setRotated] = createSignal(false);
   const [sortCol, setSortCol] = createSignal<number | null>(null);
@@ -131,7 +171,34 @@ export function DataGrid(props: DataGridProps) {
   const [selectedRows, setSelectedRows] = createSignal<Set<number>>(new Set());
   const [editingCell, setEditingCell] = createSignal<{ row: number; col: number } | null>(null);
   const [editingText, setEditingText] = createSignal('');
+
+  // Value editor / inspector state
   const [inspectorOpen, setInspectorOpen] = createSignal(false);
+  const [inspectorExpanded, setInspectorExpanded] = createSignal(false);
+  const [editorMode, setEditorMode] = createSignal<EditorMode>('text');
+  const [wordWrap, setWordWrap] = createSignal(true);
+  const [draftText, setDraftText] = createSignal('');
+  const [draftDirty, setDraftDirty] = createSignal(false);
+
+  // Header popover state
+  const [hoveredHeader, setHoveredHeader] = createSignal<{
+    colIdx: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Right-click cell context menu & expression dialog
+  const [contextMenu, setContextMenu] = createSignal<{
+    row: number;
+    col: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [exprModalTarget, setExprModalTarget] = createSignal<{ row: number; col: number } | null>(
+    null
+  );
+  const [exprInput, setExprInput] = createSignal('NOW()');
+
   const [copyFormat, setCopyFormat] = createSignal<ExportFormat>('tsv');
   const [statusNotice, setStatusNotice] = createSignal('');
 
@@ -154,10 +221,10 @@ export function DataGrid(props: DataGridProps) {
       return custom;
     }
     const nameLen = props.columns[idx]?.name.length ?? 10;
-    return Math.min(Math.max(nameLen * 9 + 34, 110), 260);
+    return Math.min(Math.max(nameLen * 9 + 38, 100), 260);
   };
 
-  // Ordered row indices (client-side sort maps display index -> original row index)
+  // Ordered row indices (client-side 3-state sort: ASC -> DESC -> unsorted)
   const orderedIndices = createMemo(() => {
     const count = props.rows.length;
     const indices = Array.from({ length: count }, (_, i) => i);
@@ -193,14 +260,18 @@ export function DataGrid(props: DataGridProps) {
 
   const handleSort = (colIdx: number) => {
     if (sortCol() === colIdx) {
-      setSortDir((prev) => (prev === 'ascending' ? 'descending' : 'ascending'));
+      if (sortDir() === 'ascending') {
+        setSortDir('descending');
+        setStatusNotice(`Sorted by ${props.columns[colIdx]?.name ?? ''}, descending`);
+      } else {
+        setSortCol(null);
+        setStatusNotice('Sort cleared');
+      }
     } else {
       setSortCol(colIdx);
       setSortDir('ascending');
+      setStatusNotice(`Sorted by ${props.columns[colIdx]?.name ?? ''}, ascending`);
     }
-    setStatusNotice(
-      `Sorted by ${props.columns[colIdx]?.name ?? ''}, ${sortDir()}, ${props.rows.length} rows`
-    );
   };
 
   const rowVirtualizer = createVirtualizer({
@@ -222,6 +293,58 @@ export function DataGrid(props: DataGridProps) {
     overscan: 6,
   });
 
+  // Re-measure when rows/columns change (e.g. page switch or refresh)
+  createEffect(() => {
+    void props.rows.length;
+    void props.columns.length;
+    rowVirtualizer.measure();
+    colVirtualizer.measure();
+  });
+
+  // Reset scroll & stale editing state on page switch
+  createEffect(() => {
+    const _key = props.pageKey;
+    if (_key !== undefined) {
+      setEditingCell(null);
+      setContextMenu(null);
+      if (scrollRef) {
+        scrollRef.scrollTop = 0;
+      }
+    }
+  });
+
+  // Global ESC & click-away listener for menus/modals
+  onMount(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingCell()) return; // handled by inline input
+      if (contextMenu()) {
+        setContextMenu(null);
+        e.preventDefault();
+      } else if (exprModalTarget()) {
+        setExprModalTarget(null);
+        e.preventDefault();
+      } else if (exportOpen()) {
+        setExportOpen(false);
+        e.preventDefault();
+      } else if (inspectorExpanded()) {
+        setInspectorExpanded(false);
+        e.preventDefault();
+      } else if (hoveredHeader()) {
+        setHoveredHeader(null);
+      }
+    };
+    const onWinClick = () => {
+      if (contextMenu()) setContextMenu(null);
+    };
+    window.addEventListener('keydown', onWinKey);
+    window.addEventListener('click', onWinClick);
+    onCleanup(() => {
+      window.removeEventListener('keydown', onWinKey);
+      window.removeEventListener('click', onWinClick);
+    });
+  });
+
   const startResize = (e: MouseEvent, colIdx: number) => {
     e.preventDefault();
     e.stopPropagation();
@@ -241,9 +364,37 @@ export function DataGrid(props: DataGridProps) {
     window.addEventListener('mouseup', onUp);
   };
 
+  const syncEditorDraftFromActive = (rowIdx: number, colIdx: number) => {
+    const cell = props.rows[rowIdx]?.[colIdx];
+    const col = props.columns[colIdx];
+    if (cell?.kind === 'expression') {
+      setEditorMode('expression');
+      setDraftText(cell.value);
+    } else if (cell?.kind === 'binary') {
+      setEditorMode('hex');
+      setDraftText(cell.previewHex);
+    } else if (cell?.kind === 'json' || col?.canonicalType === 'json') {
+      setEditorMode('json');
+      if (cell && cell.kind !== 'null') {
+        try {
+          setDraftText(JSON.stringify(JSON.parse(cell.value), null, 2));
+        } catch {
+          setDraftText(cell.value);
+        }
+      } else {
+        setDraftText('');
+      }
+    } else {
+      setEditorMode('text');
+      setDraftText(cell && cell.kind !== 'null' ? cell.value : '');
+    }
+    setDraftDirty(false);
+  };
+
   const selectCell = (origRow: number, colIdx: number, toggleRow = false) => {
     setActiveCell({ row: origRow, col: colIdx });
     props.onActiveCellChange?.(origRow, colIdx);
+    syncEditorDraftFromActive(origRow, colIdx);
     if (toggleRow) {
       setSelectedRows((prev) => {
         const next = new Set(prev);
@@ -261,23 +412,102 @@ export function DataGrid(props: DataGridProps) {
 
   const beginEdit = (origRow: number, colIdx: number) => {
     if (!props.editable) {
+      selectCell(origRow, colIdx);
       setInspectorOpen(true);
       return;
     }
+    skipCommitOnBlur = false;
     const cell = props.rows[origRow]?.[colIdx];
     setEditingCell({ row: origRow, col: colIdx });
     setEditingText(cellEditableText(cell));
   };
 
+  const cancelEdit = () => {
+    skipCommitOnBlur = true;
+    setEditingCell(null);
+  };
+
   const commitEdit = () => {
+    if (skipCommitOnBlur) {
+      skipCommitOnBlur = false;
+      return;
+    }
     const target = editingCell();
     if (!target) {
       return;
     }
     const colDef = props.columns[target.col];
     const prev = props.rows[target.row]?.[target.col];
-    props.onCellChange?.(target.row, target.col, parseEditedValue(editingText(), colDef, prev));
+    const prevText = cellEditableText(prev);
+    const nextText = editingText();
     setEditingCell(null);
+
+    if (prev && prev.kind !== 'null' && prev.kind !== 'expression' && nextText === prevText) {
+      return; // unchanged
+    }
+    if ((!prev || prev.kind === 'null') && nextText === '') {
+      return; // kept NULL
+    }
+
+    const nextVal = parseEditedValue(nextText, colDef, prev);
+    props.onCellChange?.(target.row, target.col, nextVal);
+    syncEditorDraftFromActive(target.row, target.col);
+  };
+
+  const applyExpression = (rowIdx: number, colIdx: number, rawExpr: string) => {
+    const trimmed = rawExpr.trim();
+    if (!trimmed) return;
+    if (trimmed.toUpperCase() === 'NULL') {
+      props.onCellChange?.(rowIdx, colIdx, { kind: 'null' });
+    } else {
+      props.onCellChange?.(rowIdx, colIdx, { kind: 'expression', value: trimmed });
+    }
+    syncEditorDraftFromActive(rowIdx, colIdx);
+  };
+
+  const applyEditorDraft = () => {
+    const act = activeCell();
+    if (!act || !props.editable) return;
+    const mode = editorMode();
+    const text = draftText();
+    if (mode === 'expression') {
+      applyExpression(act.row, act.col, text);
+    } else if (mode === 'hex') {
+      props.onCellChange?.(act.row, act.col, {
+        kind: 'binary',
+        previewHex: text.replace(/\s+/g, '').toUpperCase(),
+        byteLength: Math.floor(text.replace(/\s+/g, '').length / 2),
+      });
+    } else if (mode === 'json') {
+      props.onCellChange?.(act.row, act.col, { kind: 'json', value: text });
+    } else {
+      const colDef = props.columns[act.col];
+      const prev = props.rows[act.row]?.[act.col];
+      props.onCellChange?.(act.row, act.col, parseEditedValue(text, colDef, prev));
+    }
+    setDraftDirty(false);
+  };
+
+  const jsonValidation = createMemo(() => {
+    if (editorMode() !== 'json') return null;
+    const text = draftText().trim();
+    if (!text) return { ok: true, msg: 'Empty' };
+    try {
+      JSON.parse(text);
+      return { ok: true, msg: 'Valid JSON' };
+    } catch (err) {
+      return { ok: false, msg: err instanceof Error ? err.message : 'Invalid JSON' };
+    }
+  });
+
+  const formatJson = (pretty: boolean) => {
+    try {
+      const parsed = JSON.parse(draftText());
+      setDraftText(pretty ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed));
+      setDraftDirty(true);
+    } catch {
+      // ignore invalid JSON
+    }
   };
 
   const getSelectedRowsData = (): CellValue[][] => {
@@ -363,19 +593,11 @@ export function DataGrid(props: DataGridProps) {
     return props.columns[act.col];
   });
 
-  const inspectorText = createMemo(() => {
-    const val = activeCellValue();
-    if (!val || val.kind === 'null') return '';
-    if (val.kind === 'binary') return val.previewHex;
-    if (val.kind === 'json') {
-      try {
-        return JSON.stringify(JSON.parse(val.value), null, 2);
-      } catch {
-        return val.value;
-      }
-    }
-    return val.value;
-  });
+  const headerDetailForCol = (colIdx: number): ColumnInfo | undefined => {
+    const col = props.columns[colIdx];
+    if (!col || !props.columnDetails) return undefined;
+    return props.columnDetails.find((d) => d.name === col.name);
+  };
 
   const headerOffsetWidth = () => (rotated() ? ROTATED_HEADER_WIDTH : ROW_NUM_WIDTH);
   const totalWidth = () => headerOffsetWidth() + colVirtualizer.getTotalSize();
@@ -391,6 +613,132 @@ export function DataGrid(props: DataGridProps) {
       void copySelection();
     }
   };
+
+  const renderValueEditorBody = () => (
+    <>
+      <div class="dg-inspector-tabs">
+        <For each={['text', 'json', 'expression', 'hex'] as EditorMode[]}>
+          {(m) => (
+            <button
+              type="button"
+              class={`dg-tool-btn ${editorMode() === m ? 'active' : ''}`}
+              onClick={() => setEditorMode(m)}
+            >
+              {m === 'expression' ? 'ƒ SQL Expr' : m.toUpperCase()}
+            </button>
+          )}
+        </For>
+      </div>
+
+      <Show when={editorMode() === 'expression'}>
+        <div class="dg-expr-chips">
+          <For each={QUICK_EXPRESSIONS}>
+            {(expr) => (
+              <button
+                type="button"
+                class="dg-idx-badge"
+                onClick={() => {
+                  setDraftText(expr);
+                  setDraftDirty(true);
+                }}
+              >
+                {expr}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={editorMode() === 'json'}>
+        <div class="dg-inspector-actions">
+          <button type="button" class="dg-tool-btn" onClick={() => formatJson(true)}>
+            Format JSON
+          </button>
+          <button type="button" class="dg-tool-btn" onClick={() => formatJson(false)}>
+            Minify
+          </button>
+          <Show when={jsonValidation()}>
+            {(v) => (
+              <span class={`dg-meta ${v().ok ? 'dg-status-ok' : 'dg-status-err'}`}>
+                {v().msg}
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      <textarea
+        class={wordWrap() ? '' : 'nowrap'}
+        readOnly={!props.editable}
+        value={draftText()}
+        placeholder={
+          editorMode() === 'expression'
+            ? 'Enter raw SQL expression (e.g. NOW(), UUID(), col + 1)'
+            : 'Enter value...'
+        }
+        onInput={(e) => {
+          setDraftText(e.currentTarget.value);
+          setDraftDirty(true);
+        }}
+      />
+
+      <div class="dg-inspector-actions">
+        <span class="dg-meta">{draftText().length} chars</span>
+        <label class="inline-check" style={{ 'font-size': '11px' }}>
+          <input
+            type="checkbox"
+            checked={wordWrap()}
+            onChange={(e) => setWordWrap(e.currentTarget.checked)}
+          />
+          Wrap
+        </label>
+        <div class="dg-toolbar-spacer" />
+        <button
+          type="button"
+          class="dg-tool-btn"
+          onClick={() => void navigator.clipboard?.writeText(draftText())}
+        >
+          Copy
+        </button>
+        <Show when={props.editable}>
+          <button
+            type="button"
+            class="dg-tool-btn"
+            onClick={() => {
+              const act = activeCell();
+              if (!act) return;
+              props.onCellChange?.(act.row, act.col, { kind: 'null' });
+              syncEditorDraftFromActive(act.row, act.col);
+            }}
+          >
+            NULL
+          </button>
+          <Show when={props.onRevertCell && activeCell() && props.isCellEdited?.(activeCell()!.row, activeCell()!.col)}>
+            <button
+              type="button"
+              class="dg-tool-btn"
+              onClick={() => {
+                const act = activeCell();
+                if (!act) return;
+                props.onRevertCell?.(act.row, act.col);
+                queueMicrotask(() => syncEditorDraftFromActive(act.row, act.col));
+              }}
+            >
+              Revert
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="dg-tool-btn primary"
+            disabled={!draftDirty()}
+            onClick={applyEditorDraft}
+          >
+            Apply
+          </button>
+        </Show>
+      </div>
+    </>
+  );
 
   return (
     <div class="dg-root" onKeyDown={onKeyDown}>
@@ -417,10 +765,15 @@ export function DataGrid(props: DataGridProps) {
             type="button"
             class={`dg-tool-btn ${inspectorOpen() ? 'active' : ''}`}
             aria-pressed={inspectorOpen()}
-            onClick={() => setInspectorOpen((prev) => !prev)}
-            title="Inspect selected cell value"
+            onClick={() => {
+              const next = !inspectorOpen();
+              setInspectorOpen(next);
+              const act = activeCell();
+              if (next && act) syncEditorDraftFromActive(act.row, act.col);
+            }}
+            title="Open Value Editor / Viewer"
           >
-            Inspector
+            Value Editor
           </button>
         </div>
 
@@ -463,7 +816,7 @@ export function DataGrid(props: DataGridProps) {
         </span>
       </div>
 
-      {/* Main Grid + Inspector Drawer */}
+      {/* Main Grid + Value Editor Drawer */}
       <div class="dg-grid-layout">
         <div
           ref={scrollRef}
@@ -471,6 +824,10 @@ export function DataGrid(props: DataGridProps) {
           role="region"
           aria-label="Query results data grid"
           tabIndex={0}
+          onScroll={() => {
+            if (hoveredHeader()) setHoveredHeader(null);
+            if (contextMenu()) setContextMenu(null);
+          }}
         >
           <div
             class="dg-grid-inner"
@@ -493,10 +850,11 @@ export function DataGrid(props: DataGridProps) {
 
               <For each={colVirtualizer.getVirtualItems()}>
                 {(vCol) => {
-                  const isRot = rotated();
-                  const colInfo = isRot ? undefined : props.columns[vCol.index];
-                  const origRowIdx = isRot ? orderedIndices()[vCol.index] : vCol.index;
-                  const isSorted = !isRot && sortCol() === vCol.index;
+                  const colInfo = () => (rotated() ? undefined : props.columns[vCol.index]);
+                  const origRowIdx = () =>
+                    rotated() ? (orderedIndices()[vCol.index] ?? vCol.index) : vCol.index;
+                  const isSorted = () => !rotated() && sortCol() === vCol.index;
+
                   return (
                     <div
                       class="dg-grid-col-header"
@@ -504,13 +862,27 @@ export function DataGrid(props: DataGridProps) {
                         left: `${headerOffsetWidth() + vCol.start}px`,
                         width: `${vCol.size}px`,
                       }}
-                      aria-sort={isSorted ? sortDir() : undefined}
+                      aria-sort={isSorted() ? sortDir() : undefined}
+                      onMouseEnter={(e) => {
+                        if (rotated()) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setHoveredHeader({
+                          colIdx: vCol.index,
+                          x: Math.min(rect.left, window.innerWidth - 280),
+                          y: rect.bottom + 4,
+                        });
+                      }}
+                      onMouseLeave={() => {
+                        if (hoveredHeader()?.colIdx === vCol.index) {
+                          setHoveredHeader(null);
+                        }
+                      }}
                     >
                       <Show
-                        when={!isRot}
+                        when={!rotated()}
                         fallback={
                           <span class="dg-sort-btn" style={{ cursor: 'default' }}>
-                            Row {origRowIdx + 1}
+                            Row {origRowIdx() + 1}
                           </span>
                         }
                       >
@@ -520,11 +892,15 @@ export function DataGrid(props: DataGridProps) {
                           aria-description="Sortable"
                           onClick={() => handleSort(vCol.index)}
                         >
-                          <span>
-                            {colInfo?.name}
-                            <span class="dg-col-type">{colInfo?.nativeType}</span>
-                          </span>
-                          <Show when={isSorted}>
+                          <span class="dg-sort-col-name">{colInfo()?.name}</span>
+                          <Show
+                            when={isSorted()}
+                            fallback={
+                              <span class="dg-sort-hint" aria-hidden="true">
+                                ⇅
+                              </span>
+                            }
+                          >
                             <span class="dg-sort-indicator" aria-hidden="true">
                               {sortDir() === 'ascending' ? '▲' : '▼'}
                             </span>
@@ -541,12 +917,12 @@ export function DataGrid(props: DataGridProps) {
               </For>
             </div>
 
-            {/* Virtualized body rows */}
+            {/* Virtualized body rows — ALL lookups are reactive functions! */}
             <For each={rowVirtualizer.getVirtualItems()}>
               {(vRow) => {
-                const isRot = rotated();
-                const origRowForNormal = isRot ? -1 : orderedIndices()[vRow.index];
-                const colInfoForRot = isRot ? props.columns[vRow.index] : undefined;
+                const origRowForNormal = () =>
+                  rotated() ? -1 : (orderedIndices()[vRow.index] ?? vRow.index);
+                const colInfoForRot = () => (rotated() ? props.columns[vRow.index] : undefined);
 
                 return (
                   <div
@@ -557,44 +933,48 @@ export function DataGrid(props: DataGridProps) {
                     }}
                   >
                     <div
-                      class={`dg-grid-row-num ${isRot ? 'rotated-col' : ''}`}
+                      class={`dg-grid-row-num ${rotated() ? 'rotated-col' : ''}`}
                       onClick={(e) => {
-                        if (!isRot) {
-                          selectCell(origRowForNormal, 0, e.ctrlKey || e.metaKey);
+                        if (!rotated()) {
+                          selectCell(origRowForNormal(), 0, e.ctrlKey || e.metaKey);
                         }
                       }}
                     >
-                      <Show when={isRot} fallback={origRowForNormal + 1}>
-                        <span>{colInfoForRot?.name}</span>
-                        <span class="dg-col-type">{colInfoForRot?.nativeType}</span>
+                      <Show when={rotated()} fallback={origRowForNormal() + 1}>
+                        <span>{colInfoForRot()?.name}</span>
                       </Show>
                     </div>
 
                     <For each={colVirtualizer.getVirtualItems()}>
                       {(vCol) => {
-                        const rowIdx = isRot ? orderedIndices()[vCol.index] : origRowForNormal;
-                        const colIdx = isRot ? vRow.index : vCol.index;
-                        const colDef = props.columns[colIdx];
-                        const cell = props.rows[rowIdx]?.[colIdx];
+                        const rowIdx = () =>
+                          rotated()
+                            ? (orderedIndices()[vCol.index] ?? vCol.index)
+                            : origRowForNormal();
+                        const colIdx = () => (rotated() ? vRow.index : vCol.index);
+                        const colDef = () => props.columns[colIdx()];
+                        const cell = () => props.rows[rowIdx()]?.[colIdx()];
 
                         const isActive = () =>
-                          activeCell()?.row === rowIdx && activeCell()?.col === colIdx;
-                        const isSelected = () => selectedRows().has(rowIdx);
+                          activeCell()?.row === rowIdx() && activeCell()?.col === colIdx();
+                        const isSelected = () => selectedRows().has(rowIdx());
                         const isEditing = () =>
-                          editingCell()?.row === rowIdx && editingCell()?.col === colIdx;
+                          editingCell()?.row === rowIdx() && editingCell()?.col === colIdx();
 
                         const cellClasses = () => {
+                          const c = cell();
                           const cls = ['dg-grid-cell'];
-                          if (!cell || cell.kind === 'null') cls.push('null');
-                          if (cell?.kind === 'binary') cls.push('binary');
-                          if (isNumericCell(colDef) && cell && cell.kind !== 'null') {
+                          if (!c || c.kind === 'null') cls.push('null');
+                          if (c?.kind === 'expression') cls.push('expr');
+                          if (c?.kind === 'binary') cls.push('binary');
+                          if (isNumericCell(colDef()) && c && c.kind !== 'null' && c.kind !== 'expression') {
                             cls.push('number');
                           }
                           if (isSelected()) cls.push('selected');
                           if (isActive()) cls.push('active');
-                          if (props.isRowDeleted?.(rowIdx)) cls.push('deleted');
-                          else if (props.isRowInserted?.(rowIdx)) cls.push('inserted');
-                          else if (props.isCellEdited?.(rowIdx, colIdx)) cls.push('edited');
+                          if (props.isRowDeleted?.(rowIdx())) cls.push('deleted');
+                          else if (props.isRowInserted?.(rowIdx())) cls.push('inserted');
+                          else if (props.isCellEdited?.(rowIdx(), colIdx())) cls.push('edited');
                           return cls.join(' ');
                         };
 
@@ -605,30 +985,54 @@ export function DataGrid(props: DataGridProps) {
                               left: `${headerOffsetWidth() + vCol.start}px`,
                               width: `${vCol.size}px`,
                             }}
-                            title={cellDisplayText(cell)}
-                            onClick={(e) => selectCell(rowIdx, colIdx, e.ctrlKey || e.metaKey)}
-                            onDblClick={() => beginEdit(rowIdx, colIdx)}
+                            title={cellDisplayText(cell())}
+                            onClick={(e) => selectCell(rowIdx(), colIdx(), e.ctrlKey || e.metaKey)}
+                            onDblClick={() => beginEdit(rowIdx(), colIdx())}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              selectCell(rowIdx(), colIdx());
+                              setContextMenu({
+                                row: rowIdx(),
+                                col: colIdx(),
+                                x: Math.min(e.clientX, window.innerWidth - 225),
+                                y: Math.min(e.clientY, window.innerHeight - 220),
+                              });
+                            }}
                           >
-                            <Show when={!isEditing()} fallback={
-                              <input
-                                type="text"
-                                class="dg-cell-editor"
-                                autofocus
-                                value={editingText()}
-                                onInput={(e) => setEditingText(e.currentTarget.value)}
-                                onBlur={commitEdit}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    commitEdit();
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    setEditingCell(null);
+                            <Show
+                              when={!isEditing()}
+                              fallback={
+                                <input
+                                  ref={(el) =>
+                                    queueMicrotask(() => {
+                                      el.focus();
+                                      el.select();
+                                    })
                                   }
-                                }}
-                              />
-                            }>
-                              {cellDisplayText(cell)}
+                                  type="text"
+                                  class="dg-cell-editor"
+                                  value={editingText()}
+                                  onInput={(e) => setEditingText(e.currentTarget.value)}
+                                  onBlur={commitEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      commitEdit();
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      cancelEdit();
+                                    }
+                                  }}
+                                />
+                              }
+                            >
+                              <Show when={cell()?.kind === 'expression'}>
+                                <span class="dg-expr-badge">ƒ</span>
+                              </Show>
+                              {cellDisplayText(cell())}
                             </Show>
                           </div>
                         );
@@ -641,57 +1045,316 @@ export function DataGrid(props: DataGridProps) {
           </div>
         </div>
 
-        {/* Value Inspector Drawer */}
-        <Show when={inspectorOpen()}>
-          <aside class="dg-inspector" aria-label="Cell value inspector">
+        {/* Docked Value Editor Drawer */}
+        <Show when={inspectorOpen() && !inspectorExpanded()}>
+          <aside class="dg-inspector" aria-label="Cell value editor">
             <div class="dg-inspector-header">
-              <span>{activeColumn()?.name ?? 'Value Inspector'}</span>
-              <button
-                type="button"
-                class="dg-tool-btn"
-                onClick={() => setInspectorOpen(false)}
-              >
-                Close
-              </button>
-            </div>
-            <Show
-              when={activeCell()}
-              fallback={<span class="dg-meta">Select a cell to inspect its value.</span>}
-            >
-              <span class="dg-meta">
-                Type: {activeColumn()?.nativeType ?? 'unknown'} · Kind:{' '}
-                {activeCellValue()?.kind ?? 'null'}
-              </span>
-              <textarea
-                readOnly={!props.editable}
-                value={inspectorText()}
-                onInput={(e) => {
-                  const act = activeCell();
-                  if (!act || !props.editable) return;
-                  props.onCellChange?.(
-                    act.row,
-                    act.col,
-                    parseEditedValue(e.currentTarget.value, activeColumn(), activeCellValue())
-                  );
-                }}
-              />
-              <Show when={props.editable}>
+              <span>{activeColumn()?.name ?? 'Value Editor'}</span>
+              <div style={{ display: 'flex', gap: '4px' }}>
                 <button
                   type="button"
                   class="dg-tool-btn"
-                  onClick={() => {
-                    const act = activeCell();
-                    if (!act) return;
-                    props.onCellChange?.(act.row, act.col, { kind: 'null' });
-                  }}
+                  title="Expand to large modal editor"
+                  onClick={() => setInspectorExpanded(true)}
                 >
-                  Set NULL
+                  ⤢
                 </button>
-              </Show>
+                <button
+                  type="button"
+                  class="dg-tool-btn"
+                  onClick={() => setInspectorOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            <Show
+              when={activeCell()}
+              fallback={<span class="dg-meta">Select a cell to view or edit its value.</span>}
+            >
+              <span class="dg-meta">
+                {activeColumn()?.nativeType ?? 'unknown'} · {activeCellValue()?.kind ?? 'null'}
+              </span>
+              {renderValueEditorBody()}
             </Show>
           </aside>
         </Show>
       </div>
+
+      {/* Expanded Value Editor Modal */}
+      <Show when={inspectorExpanded()}>
+        <div
+          class="dg-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectorExpanded(false);
+          }}
+        >
+          <div class="dg-inspector-expanded dg-inspector">
+            <div class="dg-inspector-header">
+              <span>
+                {activeColumn()?.name ?? 'Value Editor'} ({activeColumn()?.nativeType ?? 'unknown'})
+              </span>
+              <button
+                type="button"
+                class="dg-tool-btn"
+                onClick={() => setInspectorExpanded(false)}
+              >
+                Dock / Close (Esc)
+              </button>
+            </div>
+            {renderValueEditorBody()}
+          </div>
+        </div>
+      </Show>
+
+      {/* Column Header Hover Popover */}
+      <Show when={hoveredHeader()}>
+        {(h) => {
+          const col = () => props.columns[h().colIdx];
+          const detail = () => headerDetailForCol(h().colIdx);
+          return (
+            <div
+              class="dg-col-popover"
+              style={{ left: `${h().x}px`, top: `${h().y}px` }}
+            >
+              <div class="dg-col-popover-title">
+                <span>{col()?.name}</span>
+                <code>{detail()?.nativeType ?? col()?.nativeType}</code>
+              </div>
+              <Show when={detail()}>
+                {(d) => (
+                  <>
+                    <div class="dg-col-popover-row">
+                      <span>Nullable:</span>
+                      <strong>{d().nullable ? 'YES (NULL)' : 'NO (NOT NULL)'}</strong>
+                    </div>
+                    <Show when={d().isPrimaryKey || d().isAutoIncrement}>
+                      <div class="dg-col-popover-row">
+                        <span>Flags:</span>
+                        <strong>
+                          {[
+                            d().isPrimaryKey ? 'PRIMARY KEY' : '',
+                            d().isAutoIncrement ? 'AUTO_INCREMENT' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                        </strong>
+                      </div>
+                    </Show>
+                    <Show when={d().defaultValue !== null}>
+                      <div class="dg-col-popover-row">
+                        <span>Default:</span>
+                        <strong>{d().defaultValue}</strong>
+                      </div>
+                    </Show>
+                    <Show when={d().indexes.length > 0}>
+                      <div class="dg-col-popover-row">
+                        <span>Indexes:</span>
+                        <strong>
+                          {d()
+                            .indexes.map((i) =>
+                              i.totalColumnsInIndex > 1
+                                ? `${i.indexName} (${i.seqInIndex}/${i.totalColumnsInIndex})`
+                                : i.indexName
+                            )
+                            .join(', ')}
+                        </strong>
+                      </div>
+                    </Show>
+                    <Show when={d().comment}>
+                      <div class="dg-col-popover-row">
+                        <span>Comment:</span>
+                        <strong>{d().comment}</strong>
+                      </div>
+                    </Show>
+                  </>
+                )}
+              </Show>
+              <div class="dg-col-popover-row" style={{ 'margin-top': '2px' }}>
+                <span>Click header to sort (ASC → DESC → off)</span>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
+
+      {/* Right-Click Cell Context Menu */}
+      <Show when={contextMenu()}>
+        {(menu) => (
+          <div
+            class="dg-context-menu"
+            style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              class="dg-context-item"
+              onClick={() => {
+                selectCell(menu().row, menu().col);
+                setInspectorOpen(true);
+                setContextMenu(null);
+              }}
+            >
+              Open Value Editor
+            </button>
+            <button
+              type="button"
+              class="dg-context-item"
+              onClick={() => {
+                const cell = props.rows[menu().row]?.[menu().col];
+                void navigator.clipboard?.writeText(cellEditableText(cell));
+                setContextMenu(null);
+              }}
+            >
+              Copy Cell Value
+            </button>
+            <button
+              type="button"
+              class="dg-context-item"
+              onClick={() => {
+                void copySelection();
+                setContextMenu(null);
+              }}
+            >
+              Copy Row(s) ({copyFormat().toUpperCase()})
+            </button>
+
+            <Show when={props.editable}>
+              <div class="dg-context-sep" />
+              <button
+                type="button"
+                class="dg-context-item"
+                onClick={() => {
+                  props.onCellChange?.(menu().row, menu().col, { kind: 'null' });
+                  syncEditorDraftFromActive(menu().row, menu().col);
+                  setContextMenu(null);
+                }}
+              >
+                Set NULL
+              </button>
+              <button
+                type="button"
+                class="dg-context-item"
+                onClick={() => {
+                  applyExpression(menu().row, menu().col, 'NOW()');
+                  setContextMenu(null);
+                }}
+              >
+                <span>Set Expression: NOW()</span>
+                <span class="dg-expr-badge">ƒ</span>
+              </button>
+              <button
+                type="button"
+                class="dg-context-item"
+                onClick={() => {
+                  applyExpression(menu().row, menu().col, 'CURRENT_TIMESTAMP');
+                  setContextMenu(null);
+                }}
+              >
+                <span>Set Expression: CURRENT_TIMESTAMP</span>
+                <span class="dg-expr-badge">ƒ</span>
+              </button>
+              <button
+                type="button"
+                class="dg-context-item"
+                onClick={() => {
+                  applyExpression(menu().row, menu().col, 'UUID()');
+                  setContextMenu(null);
+                }}
+              >
+                <span>Set Expression: UUID()</span>
+                <span class="dg-expr-badge">ƒ</span>
+              </button>
+              <button
+                type="button"
+                class="dg-context-item"
+                onClick={() => {
+                  setExprInput('NOW()');
+                  setExprModalTarget({ row: menu().row, col: menu().col });
+                  setContextMenu(null);
+                }}
+              >
+                <span>Set Custom SQL Expression...</span>
+                <span class="dg-expr-badge">ƒ</span>
+              </button>
+              <Show when={props.onRevertCell && props.isCellEdited?.(menu().row, menu().col)}>
+                <div class="dg-context-sep" />
+                <button
+                  type="button"
+                  class="dg-context-item"
+                  onClick={() => {
+                    props.onRevertCell?.(menu().row, menu().col);
+                    setContextMenu(null);
+                  }}
+                >
+                  Revert Cell
+                </button>
+              </Show>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      {/* Custom SQL Expression Modal */}
+      <Show when={exprModalTarget()}>
+        {(target) => (
+          <div
+            class="dg-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setExprModalTarget(null);
+            }}
+          >
+            <div class="dg-modal">
+              <h2>Set SQL Expression — {props.columns[target().col]?.name}</h2>
+              <div class="dg-expr-chips">
+                <For each={QUICK_EXPRESSIONS}>
+                  {(expr) => (
+                    <button
+                      type="button"
+                      class="dg-idx-badge"
+                      onClick={() => setExprInput(expr)}
+                    >
+                      {expr}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <form
+                class="panel-body"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  applyExpression(target().row, target().col, exprInput());
+                  setExprModalTarget(null);
+                }}
+              >
+                <input
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  type="text"
+                  value={exprInput()}
+                  placeholder="e.g. NOW(), UUID(), col + 1, NULL"
+                  onInput={(e) => setExprInput(e.currentTarget.value)}
+                />
+                <div class="dialog-footer">
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    onClick={() => setExprModalTarget(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" class="btn btn-primary">
+                    Apply Expression
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </Show>
 
       {/* Export Dialog Modal */}
       <Show when={exportOpen()}>
@@ -798,7 +1461,13 @@ export function DataGrid(props: DataGridProps) {
               </div>
             </Show>
 
-            <Show when={exportFormat() !== 'sql_insert' && exportFormat() !== 'json' && exportFormat() !== 'ndjson'}>
+            <Show
+              when={
+                exportFormat() !== 'sql_insert' &&
+                exportFormat() !== 'json' &&
+                exportFormat() !== 'ndjson'
+              }
+            >
               <label class="inline-check">
                 <input
                   type="checkbox"
@@ -829,7 +1498,13 @@ export function DataGrid(props: DataGridProps) {
                 Cancel
               </button>
               <div class="footer-right">
-                <Show when={exportFormat() !== 'xlsx' && exportScope() !== 'all' && props.onCopyFormatted}>
+                <Show
+                  when={
+                    exportFormat() !== 'xlsx' &&
+                    exportScope() !== 'all' &&
+                    props.onCopyFormatted
+                  }
+                >
                   <button
                     type="button"
                     class="btn btn-secondary"

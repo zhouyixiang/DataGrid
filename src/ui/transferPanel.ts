@@ -112,6 +112,10 @@ export class TransferPanel {
     this.rpc.handle('transfer/cancel', () => {
       this.abortController?.abort();
     });
+
+    this.rpc.handle('transfer/close', () => {
+      this.panel.dispose();
+    });
   }
 
   private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {

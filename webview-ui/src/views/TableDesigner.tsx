@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   EditableColumn,
   EditableForeignKey,
@@ -97,6 +97,15 @@ export function TableDesigner() {
   };
 
   onMount(async () => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void rpcCall('designer/cancel');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => window.removeEventListener('keydown', onKey));
+
     const init = await rpcCall<DesignerInitState>('designer/getInitialState');
     setMode(init.mode);
     setConnectionName(init.connectionName);

@@ -61,6 +61,9 @@ export class MySqlDialect implements ISqlDialect {
     if (value.kind === 'null') {
       return null;
     }
+    if (value.kind === 'expression') {
+      return value.value;
+    }
     if (value.kind === 'binary') {
       return Buffer.from(value.previewHex, 'hex');
     }
@@ -143,9 +146,17 @@ export class MySqlDialect implements ISqlDialect {
       const setParams: unknown[] = [];
       for (const [colName, val] of changedEntries) {
         const qCol = this.quoteIdentifier(colName);
-        setSql.push(`${qCol} = ?`);
-        setPreview.push(`${qCol} = ${this.formatLiteral(val)}`);
-        setParams.push(this.cellToParam(val));
+        if (val.kind === 'null') {
+          setSql.push(`${qCol} = NULL`);
+          setPreview.push(`${qCol} = NULL`);
+        } else if (val.kind === 'expression') {
+          setSql.push(`${qCol} = ${val.value}`);
+          setPreview.push(`${qCol} = ${val.value}`);
+        } else {
+          setSql.push(`${qCol} = ?`);
+          setPreview.push(`${qCol} = ${this.formatLiteral(val)}`);
+          setParams.push(this.cellToParam(val));
+        }
       }
 
       const limitClause = isExact ? '' : ' LIMIT 1';
@@ -160,9 +171,22 @@ export class MySqlDialect implements ISqlDialect {
       const entries = Object.entries(ins.values);
       if (entries.length === 0) continue;
       const cols = entries.map(([name]) => this.quoteIdentifier(name));
-      const placeholders = entries.map(() => '?');
-      const previewVals = entries.map(([, val]) => this.formatLiteral(val));
-      const params = entries.map(([, val]) => this.cellToParam(val));
+      const placeholders: string[] = [];
+      const previewVals: string[] = [];
+      const params: unknown[] = [];
+      for (const [, val] of entries) {
+        if (val.kind === 'null') {
+          placeholders.push('NULL');
+          previewVals.push('NULL');
+        } else if (val.kind === 'expression') {
+          placeholders.push(val.value);
+          previewVals.push(val.value);
+        } else {
+          placeholders.push('?');
+          previewVals.push(this.formatLiteral(val));
+          params.push(this.cellToParam(val));
+        }
+      }
 
       statements.push({
         sql: `INSERT INTO ${target} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
@@ -466,6 +490,8 @@ export class MySqlDialect implements ISqlDialect {
     switch (value.kind) {
       case 'null':
         return 'NULL';
+      case 'expression':
+        return value.value;
       case 'number':
       case 'bigint':
       case 'decimal':

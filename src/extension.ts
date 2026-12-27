@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ConnectionManager } from './core/connectionManager.js';
 import { ConsoleManager, findStatementAtOffset } from './core/consoleManager.js';
@@ -10,8 +11,10 @@ import { MetadataCache } from './core/metadataCache.js';
 import { QueryHistoryStore } from './core/queryHistory.js';
 import { createDefaultDriverRegistry } from './drivers/registry.js';
 import { SqlCompletionProvider } from './language/completionProvider.js';
+import { SqlConsoleCodeLensProvider } from './language/consoleCodeLensProvider.js';
 import { SqlHoverProvider } from './language/hoverProvider.js';
 import { ConnectionPanel } from './ui/connectionPanel.js';
+import { QueryConsolesProvider, type ConsoleTreeNode } from './ui/consolesProvider.js';
 import { DatabaseDialogPanel } from './ui/databaseDialogPanel.js';
 import { DumpPanel } from './ui/dumpPanel.js';
 import {
@@ -109,10 +112,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const historyStore = new QueryHistoryStore(context.globalState);
   const metadataCache = new MetadataCache(connectionManager);
-  const consoleManager = new ConsoleManager(connectionManager);
+  const consolesRootDir = path.join(context.globalStorageUri.fsPath, 'consoles');
+  const consoleManager = new ConsoleManager(connectionManager, consolesRootDir, context.globalState);
   const executionEngine = new ExecutionEngine(connectionManager, historyStore);
 
   const explorerProvider = new DatabaseExplorerProvider(connectionManager);
+  const consolesProvider = new QueryConsolesProvider(connectionManager, consoleManager);
   const historyProvider = new QueryHistoryProvider(historyStore);
   const resultsView = new ResultsViewProvider(
     context.extensionUri,
@@ -127,18 +132,31 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
   });
 
+  const consolesTreeView = vscode.window.createTreeView('datagrid.consoles', {
+    treeDataProvider: consolesProvider,
+    showCollapseAll: true,
+  });
+
   const historyTreeView = vscode.window.createTreeView('datagrid.history', {
     treeDataProvider: historyProvider,
   });
 
   const completionProvider = new SqlCompletionProvider(consoleManager, metadataCache);
   const hoverProvider = new SqlHoverProvider(consoleManager, metadataCache);
+  const codeLensProvider = new SqlConsoleCodeLensProvider(
+    connectionManager,
+    consoleManager,
+    registry
+  );
 
   context.subscriptions.push(
     treeView,
+    consolesTreeView,
     historyTreeView,
     explorerProvider,
+    consolesProvider,
     historyProvider,
+    codeLensProvider,
     resultsView,
     statusBar,
     vscode.languages.registerCompletionItemProvider(
@@ -148,6 +166,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ' '
     ),
     vscode.languages.registerHoverProvider({ language: 'sql' }, hoverProvider),
+    vscode.languages.registerCodeLensProvider({ language: 'sql' }, codeLensProvider),
     vscode.window.registerWebviewViewProvider('datagrid.resultsView', resultsView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -529,44 +548,98 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    vscode.commands.registerCommand('datagrid.newQueryConsole', async (node?: ExplorerNode) => {
+    vscode.commands.registerCommand(
+      'datagrid.newQueryConsole',
+      async (node?: ExplorerNode | ConsoleTreeNode) => {
+        const connectionId =
+          node && 'kind' in node && node.kind === 'connection'
+            ? node.connection.id
+            : node && 'connectionId' in node
+              ? node.connectionId
+              : connectionManager.getActiveConnectionId();
+        if (!connectionId) {
+          void vscode.window.showWarningMessage(
+            'DataGrid: Create or select a connection before opening a query console.'
+          );
+          return;
+        }
+        const connection = connectionManager.getConnection(connectionId);
+        const database =
+          node && 'kind' in node && node.kind === 'database'
+            ? node.database
+            : node && 'database' in node
+              ? node.database
+              : connection?.defaultDatabase;
+
+        const filePath = await consoleManager.createConsole(connectionId, database);
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+        await vscode.window.showTextDocument(doc);
+      }
+    ),
+
+    vscode.commands.registerCommand('datagrid.openDefaultConsole', async (node?: ExplorerNode) => {
       const connectionId =
         node?.kind === 'connection'
           ? node.connection.id
           : node && 'connectionId' in node
             ? node.connectionId
             : connectionManager.getActiveConnectionId();
-      const connection = connectionId ? connectionManager.getConnection(connectionId) : undefined;
+      if (!connectionId) return;
       const database =
         node?.kind === 'database'
           ? node.database
           : node && 'database' in node
             ? node.database
-            : connection?.defaultDatabase;
-
-      const header = [
-        `-- DataGrid Query Console`,
-        connection
-          ? `-- Connection: ${connection.name} (${connection.host}:${connection.port})`
-          : '-- Connection: (none selected)',
-        database ? `-- Database: ${database}` : '-- Database: (default)',
-        '',
-      ].join('\n');
-
-      const doc = await vscode.workspace.openTextDocument({
-        language: 'sql',
-        content: header,
-      });
-      if (connection) {
-        consoleManager.bind(doc.uri.toString(), {
-          connectionId: connection.id,
-          database,
-          txMode: 'auto',
-          inTransaction: false,
-        });
-      }
+            : undefined;
+      const filePath = await consoleManager.openOrCreateDefaultConsole(connectionId, database);
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
       await vscode.window.showTextDocument(doc);
     }),
+
+    vscode.commands.registerCommand('datagrid.renameConsole', async (node?: ConsoleTreeNode) => {
+      if (node?.kind !== 'console') return;
+      const next = await vscode.window.showInputBox({
+        prompt: 'Rename query console',
+        value: node.entry.fileName,
+      });
+      if (!next?.trim() || next.trim() === node.entry.fileName) return;
+      await consoleManager.renameConsole(node.entry.filePath, next.trim());
+    }),
+
+    vscode.commands.registerCommand('datagrid.deleteConsole', async (node?: ConsoleTreeNode) => {
+      if (node?.kind !== 'console') return;
+      const confirm = await vscode.window.showWarningMessage(
+        `Delete query console "${node.entry.fileName}"?`,
+        { modal: true },
+        'Delete'
+      );
+      if (confirm === 'Delete') {
+        await consoleManager.deleteConsole(node.entry.filePath);
+      }
+    }),
+
+    vscode.commands.registerCommand(
+      'datagrid.runStatementAtOffset',
+      async (uriStr: string, offset: number) => {
+        const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriStr);
+        if (!doc) return;
+        const editor = await vscode.window.showTextDocument(doc);
+        const binding = consoleManager.resolveBinding(uriStr);
+        if (!binding) return;
+        const conn = connectionManager.getConnection(binding.connectionId);
+        const dialect = registry.get(conn?.driver ?? 'mysql').dialect;
+        const span = findStatementAtOffset(dialect, doc.getText(), offset);
+        if (!span) return;
+        await confirmAndRunStatements(
+          connectionManager,
+          consoleManager,
+          executionEngine,
+          resultsView,
+          editor,
+          [span.sql]
+        );
+      }
+    ),
 
     vscode.commands.registerCommand('datagrid.selectConnection', async () => {
       const connections = connectionManager.listConnections();

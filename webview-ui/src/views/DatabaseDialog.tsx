@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type { DatabaseSpec } from '../../../shared/models.js';
 import { rpcCall } from '../lib/rpc.js';
 
@@ -27,6 +27,15 @@ export function DatabaseDialog() {
   const [error, setError] = createSignal<string | null>(null);
 
   onMount(async () => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void rpcCall('db/cancel');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => window.removeEventListener('keydown', onKey));
+
     const init = await rpcCall<DbInitState>('db/getInitialState');
     setMode(init.mode);
     setConnectionName(init.connectionName);

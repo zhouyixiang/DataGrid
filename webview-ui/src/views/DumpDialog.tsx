@@ -92,9 +92,17 @@ export function DumpDialog() {
     const offProg = onRpcNotification('dump/progress', (payload) => {
       setProgress(payload as { bytesRead: number; totalBytes: number });
     });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !running()) {
+        e.preventDefault();
+        void rpcCall('dump/close');
+      }
+    };
+    window.addEventListener('keydown', onKey);
     onCleanup(() => {
       offLog();
       offProg();
+      window.removeEventListener('keydown', onKey);
     });
   });
 

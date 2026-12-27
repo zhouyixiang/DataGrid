@@ -1,12 +1,29 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import * as path from 'node:path';
 import type { TransactionMode } from '../../shared/models.js';
 import type { ISqlDialect, SqlStatementSpan } from '../drivers/types.js';
-import type { ConnectionManager } from './connectionManager.js';
+import type { ConnectionManager, StorageLike } from './connectionManager.js';
 
 export interface ConsoleBinding {
   connectionId: string;
   database?: string;
   txMode: TransactionMode;
   inTransaction: boolean;
+}
+
+export interface ConsoleFileEntry {
+  connectionId: string;
+  fileName: string;
+  filePath: string;
+  database?: string;
+}
+
+const BINDINGS_STORAGE_KEY = 'datagrid.consoleBindings';
+
+function toFileUri(filePath: string): string {
+  const normalized = path.resolve(filePath).replace(/\\/g, '/');
+  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
 }
 
 /**
@@ -25,14 +42,12 @@ export function findStatementAtOffset(
 
   const clamped = Math.max(0, Math.min(offset, sql.length));
 
-  // Direct hit inside a statement span (inclusive of endOffset)
   for (const span of spans) {
     if (clamped >= span.startOffset && clamped <= span.endOffset) {
       return span;
     }
   }
 
-  // Trailing whitespace / semicolon after a statement -> pick the closest preceding one
   let preceding: SqlStatementSpan | undefined;
   for (const span of spans) {
     if (span.endOffset < clamped) {
@@ -48,7 +63,40 @@ export class ConsoleManager {
   private readonly bindings = new Map<string, ConsoleBinding>();
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly connectionManager: ConnectionManager) {}
+  constructor(
+    private readonly connectionManager: ConnectionManager,
+    private readonly consolesRootDir?: string,
+    private readonly storage?: StorageLike
+  ) {
+    this.loadPersistedBindings();
+  }
+
+  private loadPersistedBindings(): void {
+    if (!this.storage) return;
+    const raw = this.storage.get<Record<string, { connectionId: string; database?: string }>>(
+      BINDINGS_STORAGE_KEY,
+      {}
+    );
+    for (const [uri, val] of Object.entries(raw)) {
+      if (val?.connectionId) {
+        this.bindings.set(uri, {
+          connectionId: val.connectionId,
+          database: val.database,
+          txMode: 'auto',
+          inTransaction: false,
+        });
+      }
+    }
+  }
+
+  private persistBindings(): void {
+    if (!this.storage) return;
+    const obj: Record<string, { connectionId: string; database?: string }> = {};
+    for (const [uri, b] of this.bindings.entries()) {
+      obj[uri] = { connectionId: b.connectionId, database: b.database };
+    }
+    void this.storage.update(BINDINGS_STORAGE_KEY, obj);
+  }
 
   onDidChange(listener: () => void): { dispose(): void } {
     this.listeners.add(listener);
@@ -65,8 +113,26 @@ export class ConsoleManager {
     }
   }
 
+  private inferConnectionIdFromUri(uri: string): string | undefined {
+    if (!this.consolesRootDir || !uri.startsWith('file://')) {
+      return undefined;
+    }
+    const filePath = decodeURIComponent(uri.replace(/^file:\/\//, ''));
+    const rootResolved = path.resolve(this.consolesRootDir);
+    const rel = path.relative(rootResolved, path.resolve(filePath));
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      return undefined;
+    }
+    const firstSegment = rel.split(path.sep)[0];
+    if (firstSegment && this.connectionManager.getConnection(firstSegment)) {
+      return firstSegment;
+    }
+    return undefined;
+  }
+
   bind(uri: string, binding: ConsoleBinding): void {
     this.bindings.set(uri, { ...binding });
+    this.persistBindings();
     this.emit();
   }
 
@@ -77,6 +143,7 @@ export class ConsoleManager {
     }
     const next: ConsoleBinding = { ...existing, ...patch };
     this.bindings.set(uri, next);
+    this.persistBindings();
     this.emit();
     return next;
   }
@@ -89,11 +156,24 @@ export class ConsoleManager {
   resolveBinding(uri: string): ConsoleBinding | undefined {
     const existing = this.bindings.get(uri);
     if (existing) {
-      // Ensure connection still exists
       if (this.connectionManager.getConnection(existing.connectionId)) {
         return { ...existing };
       }
       this.bindings.delete(uri);
+      this.persistBindings();
+    }
+
+    const inferredConnId = this.inferConnectionIdFromUri(uri);
+    if (inferredConnId) {
+      const conn = this.connectionManager.getConnection(inferredConnId);
+      if (conn) {
+        return {
+          connectionId: conn.id,
+          database: conn.defaultDatabase,
+          txMode: 'auto',
+          inTransaction: false,
+        };
+      }
     }
 
     const activeId = this.connectionManager.getActiveConnectionId();
@@ -124,7 +204,106 @@ export class ConsoleManager {
 
   unbind(uri: string): void {
     if (this.bindings.delete(uri)) {
+      this.persistBindings();
       this.emit();
     }
+  }
+
+  private connectionConsoleDir(connectionId: string): string {
+    if (!this.consolesRootDir) {
+      throw new Error('Persistent console directory is not configured.');
+    }
+    return path.join(this.consolesRootDir, connectionId);
+  }
+
+  async listConsoles(connectionId: string): Promise<ConsoleFileEntry[]> {
+    if (!this.consolesRootDir) return [];
+    const dir = this.connectionConsoleDir(connectionId);
+    if (!existsSync(dir)) return [];
+    const files = (await readdir(dir)).filter((f) => f.toLowerCase().endsWith('.sql')).sort();
+    return files.map((fileName) => {
+      const filePath = path.join(dir, fileName);
+      const binding = this.bindings.get(toFileUri(filePath));
+      return {
+        connectionId,
+        fileName,
+        filePath,
+        database: binding?.database,
+      };
+    });
+  }
+
+  async createConsole(
+    connectionId: string,
+    database?: string,
+    initialSql?: string
+  ): Promise<string> {
+    const dir = this.connectionConsoleDir(connectionId);
+    await mkdir(dir, { recursive: true });
+
+    let fileName = 'console.sql';
+    let index = 1;
+    while (existsSync(path.join(dir, fileName))) {
+      fileName = `console_${index++}.sql`;
+    }
+
+    const conn = this.connectionManager.getConnection(connectionId);
+    const filePath = path.join(dir, fileName);
+    const content =
+      initialSql ??
+      [
+        `-- DataGrid Query Console: ${fileName}`,
+        conn ? `-- Connection: ${conn.name} (${conn.host}:${conn.port})` : '',
+        database ? `-- Database: ${database}` : '',
+        '',
+        '',
+      ]
+        .filter((l, i, arr) => l !== '' || arr[i - 1] !== '')
+        .join('\n');
+
+    await writeFile(filePath, content, 'utf8');
+    this.bind(toFileUri(filePath), {
+      connectionId,
+      database: database ?? conn?.defaultDatabase,
+      txMode: 'auto',
+      inTransaction: false,
+    });
+    return filePath;
+  }
+
+  async openOrCreateDefaultConsole(connectionId: string, database?: string): Promise<string> {
+    const existing = await this.listConsoles(connectionId);
+    if (existing.length > 0) {
+      const chosen = existing.find((e) => e.fileName === 'console.sql') ?? existing[0];
+      if (database) {
+        this.update(toFileUri(chosen.filePath), { connectionId, database });
+      }
+      return chosen.filePath;
+    }
+    return this.createConsole(connectionId, database);
+  }
+
+  async renameConsole(filePath: string, newName: string): Promise<string> {
+    const clean = newName.trim().endsWith('.sql') ? newName.trim() : `${newName.trim()}.sql`;
+    const nextPath = path.join(path.dirname(filePath), clean);
+    await rename(filePath, nextPath);
+
+    const oldUri = toFileUri(filePath);
+    const newUri = toFileUri(nextPath);
+    const existing = this.bindings.get(oldUri);
+    if (existing) {
+      this.bindings.delete(oldUri);
+      this.bindings.set(newUri, existing);
+      this.persistBindings();
+    }
+    this.emit();
+    return nextPath;
+  }
+
+  async deleteConsole(filePath: string): Promise<void> {
+    if (existsSync(filePath)) {
+      await unlink(filePath);
+    }
+    this.unbind(toFileUri(filePath));
   }
 }

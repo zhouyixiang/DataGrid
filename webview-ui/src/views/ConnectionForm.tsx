@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   ConnectionConfig,
   ConnectionSecretUpdates,
@@ -114,6 +114,15 @@ export function ConnectionForm() {
   const tabRefs: Partial<Record<TabId, HTMLButtonElement>> = {};
 
   onMount(async () => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void rpcCall('connection/cancel');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => window.removeEventListener('keydown', onKey));
+
     try {
       const state = await rpcCall<ConnectionInitialState>('connection/getInitialState');
       setMode(state.mode);

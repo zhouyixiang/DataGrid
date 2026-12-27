@@ -98,8 +98,46 @@ describe('changesetEngine', () => {
       "UPDATE `app`.`users` SET `name` = 'A\\'lice' WHERE `id` = 10;"
     );
     expect(preview.statements[2].sql).toBe(
-      'INSERT INTO `app`.`users` (`id`, `name`, `note`) VALUES (?, ?, ?)'
+      'INSERT INTO `app`.`users` (`id`, `name`, `note`) VALUES (NULL, ?, NULL)'
     );
+    expect(preview.statements[2].params).toEqual(['Charlie']);
+  });
+
+  it('emits raw SQL expressions without quoting or extra bind params in UPDATE and INSERT', () => {
+    const preview = previewChangeset(driver, pkTable, {
+      database: 'app',
+      table: 'users',
+      updates: [
+        {
+          rowIndex: 0,
+          key: { id: { kind: 'bigint', value: '10' } },
+          changes: {
+            name: { kind: 'expression', value: 'UPPER(name)' },
+            note: { kind: 'null' },
+          },
+        },
+      ],
+      inserts: [
+        {
+          tempId: 'ins-expr',
+          values: {
+            id: { kind: 'expression', value: 'DEFAULT' },
+            name: { kind: 'text', value: 'Dana' },
+            note: { kind: 'expression', value: 'NOW()' },
+          },
+        },
+      ],
+      deletes: [],
+    });
+
+    expect(preview.statements[0].sql).toBe(
+      'UPDATE `app`.`users` SET `name` = UPPER(name), `note` = NULL WHERE `id` = ?'
+    );
+    expect(preview.statements[0].params).toEqual(['10']);
+    expect(preview.statements[1].sql).toBe(
+      'INSERT INTO `app`.`users` (`id`, `name`, `note`) VALUES (DEFAULT, ?, NOW())'
+    );
+    expect(preview.statements[1].params).toEqual(['Dana']);
   });
 
   it('uses IS NULL matching and LIMIT 1 warning when table has no PK/unique key', () => {

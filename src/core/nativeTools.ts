@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { constants, createReadStream, createWriteStream } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 import { createGunzip, createGzip } from 'node:zlib';
 import type {
@@ -9,29 +10,144 @@ import type {
   MysqlImportOptions,
 } from '../../shared/models.js';
 
+export type DumpBinaryFlavor = 'mysql' | 'mariadb';
+
+const flavorCache = new Map<string, DumpBinaryFlavor>();
+
+function assertNoNullByte(value: string, label: string): void {
+  if (value.includes('\0')) {
+    throw new Error(`Invalid ${label}: contains null byte.`);
+  }
+}
+
+function expandHome(filePath: string): string {
+  const trimmed = filePath.trim();
+  const home = homedir();
+  if (trimmed === '~') {
+    return home;
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(home, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+async function isExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) {
+      return false;
+    }
+    await access(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildChildEnv(password: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (password.length > 0) {
+    env.MYSQL_PWD = password;
+  } else {
+    delete env.MYSQL_PWD;
+  }
+  return env;
+}
+
+function buildSslCliArgs(config: ConnectionConfig, flavor: DumpBinaryFlavor): string[] {
+  const ssl = config.ssl;
+  const args: string[] = [];
+
+  if (ssl.mode === 'disabled') {
+    args.push(flavor === 'mariadb' ? '--skip-ssl' : '--ssl-mode=DISABLED');
+    return args;
+  }
+
+  if (flavor !== 'mariadb') {
+    const modeMap: Record<Exclude<ConnectionConfig['ssl']['mode'], 'disabled'>, string> = {
+      preferred: 'PREFERRED',
+      required: 'REQUIRED',
+      verify_ca: 'VERIFY_CA',
+      verify_identity: 'VERIFY_IDENTITY',
+    };
+    args.push(`--ssl-mode=${modeMap[ssl.mode]}`);
+  }
+
+  if (ssl.caPath?.trim()) {
+    assertNoNullByte(ssl.caPath, 'SSL CA path');
+    args.push(`--ssl-ca=${expandHome(ssl.caPath)}`);
+  }
+  if (ssl.certPath?.trim()) {
+    assertNoNullByte(ssl.certPath, 'SSL cert path');
+    args.push(`--ssl-cert=${expandHome(ssl.certPath)}`);
+  }
+  if (ssl.keyPath?.trim()) {
+    assertNoNullByte(ssl.keyPath, 'SSL key path');
+    args.push(`--ssl-key=${expandHome(ssl.keyPath)}`);
+  }
+  return args;
+}
+
+export async function detectDumpFlavor(binaryPath: string): Promise<DumpBinaryFlavor> {
+  const cached = flavorCache.get(binaryPath);
+  if (cached) {
+    return cached;
+  }
+
+  const flavor = await new Promise<DumpBinaryFlavor>((resolve) => {
+    let output = '';
+    const child = spawn(binaryPath, ['--version'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      resolve('mysql');
+    }, 3000);
+    child.stdout.on('data', (chunk: Buffer) => {
+      output += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      output += chunk.toString('utf8');
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve('mysql');
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      resolve(/mariadb/i.test(output) ? 'mariadb' : 'mysql');
+    });
+  });
+
+  flavorCache.set(binaryPath, flavor);
+  return flavor;
+}
+
 export async function detectBinary(configuredPath: string, binaryName: string): Promise<string | null> {
   const custom = configuredPath.trim();
   if (custom) {
-    try {
-      await access(custom);
-      return custom;
-    } catch {
-      return null;
-    }
+    const expanded = expandHome(custom);
+    return (await isExecutableFile(expanded)) ? expanded : null;
   }
 
   const envPath = process.env.PATH ?? '';
   const dirs = envPath.split(path.delimiter).filter(Boolean);
+  if (process.platform === 'win32') {
+    const programFiles = process.env.ProgramFiles ?? 'C:\\Program Files';
+    dirs.push(
+      path.join(programFiles, 'MySQL', 'MySQL Server 8.4', 'bin'),
+      path.join(programFiles, 'MySQL', 'MySQL Server 8.0', 'bin'),
+      path.join(programFiles, 'MySQL', 'MySQL Workbench 8.0 CE')
+    );
+  }
   const extCandidates = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
 
   for (const dir of dirs) {
     for (const ext of extCandidates) {
       const candidate = path.join(dir, `${binaryName}${ext}`);
-      try {
-        await access(candidate);
+      if (await isExecutableFile(candidate)) {
         return candidate;
-      } catch {
-        continue;
       }
     }
   }
@@ -75,12 +191,20 @@ function splitExtraArgs(extra: string): string[] {
 export function buildMysqldumpArgs(
   config: ConnectionConfig,
   endpoint: { host: string; port: number },
-  options: MysqldumpOptions
+  options: MysqldumpOptions,
+  flavor: DumpBinaryFlavor = 'mysql'
 ): string[] {
+  assertNoNullByte(options.database, 'database name');
+  assertNoNullByte(options.extraArgs, 'extra arguments');
+  for (const tbl of options.tables) {
+    assertNoNullByte(tbl, 'table name');
+  }
+
   const args: string[] = [
     `-h${endpoint.host}`,
     `-P${endpoint.port}`,
     `-u${config.username}`,
+    ...buildSslCliArgs(config, flavor),
   ];
 
   if (options.mode === 'structure_only') {
@@ -95,10 +219,12 @@ export function buildMysqldumpArgs(
   if (options.events) args.push('--events');
   if (options.addDropTable) args.push('--add-drop-table');
   if (options.hexBlob) args.push('--hex-blob');
-  if (options.disableGtidPurged) args.push('--set-gtid-purged=OFF');
+  if (options.disableGtidPurged && flavor !== 'mariadb') {
+    args.push('--set-gtid-purged=OFF');
+  }
 
   args.push(...splitExtraArgs(options.extraArgs));
-  args.push(options.database);
+  args.push('--', options.database);
 
   for (const tbl of options.tables) {
     if (tbl.trim()) {
@@ -115,20 +241,26 @@ export function buildMysqldumpArgs(
 export function buildMysqlImportArgs(
   config: ConnectionConfig,
   endpoint: { host: string; port: number },
-  options: MysqlImportOptions
+  options: MysqlImportOptions,
+  flavor: DumpBinaryFlavor = 'mysql'
 ): string[] {
+  assertNoNullByte(options.database, 'database name');
+  assertNoNullByte(options.extraArgs, 'extra arguments');
+
   const args: string[] = [
     `-h${endpoint.host}`,
     `-P${endpoint.port}`,
     `-u${config.username}`,
+    ...buildSslCliArgs(config, flavor),
   ];
 
   if (options.force) args.push('--force');
   if (options.charset.trim()) {
+    assertNoNullByte(options.charset, 'charset');
     args.push(`--default-character-set=${options.charset.trim()}`);
   }
   args.push(...splitExtraArgs(options.extraArgs));
-  args.push(options.database);
+  args.push('--', options.database);
   return args;
 }
 
@@ -149,7 +281,7 @@ export async function runMysqldump(
 ): Promise<{ outputPath: string; bytesWritten: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
-      env: { ...process.env, MYSQL_PWD: password },
+      env: buildChildEnv(password),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -232,7 +364,7 @@ export async function runMysqlImport(
 
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
-      env: { ...process.env, MYSQL_PWD: password },
+      env: buildChildEnv(password),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 

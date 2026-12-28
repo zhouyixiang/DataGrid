@@ -1,6 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { TableDesignDraft, TableDetails } from '../../shared/models.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
@@ -8,10 +5,7 @@ import type { ExecutionEngine } from '../core/executionEngine.js';
 import type { MetadataCache } from '../core/metadataCache.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
-
-function createNonce(): string {
-  return randomBytes(16).toString('base64');
-}
+import { buildWebviewHtml } from './webviewHtml.js';
 
 export interface TableDesignerOptions {
   mode: 'create' | 'edit';
@@ -55,7 +49,11 @@ export class TableDesignerPanel {
 
     this.rpc = new WebviewRpcHost(this.panel.webview);
     this.registerHandlers();
-    this.panel.webview.html = this.buildHtml(this.panel.webview);
+    this.panel.webview.html = buildWebviewHtml(this.panel.webview, this.extensionUri, {
+      entryScript: 'tableDesigner.js',
+      title,
+      bodyClass: 'dg-fullpage',
+    });
 
     this.panel.onDidDispose(() => {
       TableDesignerPanel.panels.delete(this.panelKey);
@@ -289,39 +287,5 @@ export class TableDesignerPanel {
     this.rpc.handle('designer/cancel', () => {
       this.panel.dispose();
     });
-  }
-
-  private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {
-    const webviewDir = path.join(this.extensionUri.fsPath, 'dist', 'webview');
-    if (!existsSync(webviewDir)) return undefined;
-    const files = readdirSync(webviewDir);
-    const cssFile = files.find((f) => f === 'style.css') ?? files.find((f) => f.endsWith('.css'));
-    return cssFile
-      ? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', cssFile))
-      : undefined;
-  }
-
-  private buildHtml(webview: vscode.Webview): string {
-    const nonce = createNonce();
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'tableDesigner.js')
-    );
-    const styleUri = this.resolveStylesheetUri(webview);
-    const styleTag = styleUri ? `<link rel="stylesheet" href="${styleUri.toString()}" />` : '';
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
-  <title>Table Designer — DataGrid</title>
-  ${styleTag}
-</head>
-<body class="dg-fullpage">
-  <div id="app"></div>
-  <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
   }
 }

@@ -164,6 +164,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeView,
     consolesTreeView,
     historyTreeView,
+    metadataCache,
     explorerProvider,
     consolesProvider,
     historyProvider,
@@ -471,7 +472,10 @@ export function activate(context: vscode.ExtensionContext): void {
         connectionId: node.connectionId,
         database: node.table.database,
         table: node.table.name,
-        onChanged: () => explorerProvider.refresh(),
+        onChanged: (db, newTable, oldTable) => {
+          explorerProvider.refresh();
+          TableEditorPanel.notifyStructureChanged(node.connectionId, db, newTable, oldTable);
+        },
         executionEngine,
       });
     }),

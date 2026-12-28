@@ -3,6 +3,7 @@ import type { StorageLike } from '../core/connectionManager.js';
 
 const HISTORY_KEY = 'datagrid.queryHistory';
 const MAX_HISTORY_ENTRIES = 500;
+const MAX_HISTORY_SQL_CHARS = 16_384;
 
 export class QueryHistoryStore {
   private readonly listeners = new Set<() => void>();
@@ -39,8 +40,12 @@ export class QueryHistoryStore {
   }
 
   async add(entry: QueryExecutionLogEntry): Promise<void> {
+    const capped: QueryExecutionLogEntry =
+      entry.sql.length > MAX_HISTORY_SQL_CHARS
+        ? { ...entry, sql: `${entry.sql.slice(0, MAX_HISTORY_SQL_CHARS)}\n-- [truncated]` }
+        : entry;
     const current = this.storage.get<QueryExecutionLogEntry[]>(HISTORY_KEY, []);
-    const next = [entry, ...current].slice(0, MAX_HISTORY_ENTRIES);
+    const next = [capped, ...current].slice(0, MAX_HISTORY_ENTRIES);
     await this.storage.update(HISTORY_KEY, next);
     this.emit();
   }

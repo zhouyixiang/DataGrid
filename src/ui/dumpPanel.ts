@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { MysqldumpOptions, MysqlImportOptions } from '../../shared/models.js';
@@ -8,15 +6,13 @@ import {
   buildMysqldumpArgs,
   buildMysqlImportArgs,
   detectBinary,
+  detectDumpFlavor,
   formatCommandPreview,
   runMysqldump,
   runMysqlImport,
 } from '../core/nativeTools.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
-
-function createNonce(): string {
-  return randomBytes(16).toString('base64');
-}
+import { buildWebviewHtml } from './webviewHtml.js';
 
 export interface DumpPanelOptions {
   mode: 'export' | 'import';
@@ -53,7 +49,10 @@ export class DumpPanel {
 
     this.rpc = new WebviewRpcHost(this.panel.webview);
     this.registerHandlers();
-    this.panel.webview.html = this.buildHtml(this.panel.webview);
+    this.panel.webview.html = buildWebviewHtml(this.panel.webview, this.extensionUri, {
+      entryScript: 'dump.js',
+      title,
+    });
 
     this.panel.onDidDispose(() => {
       this.abortController?.abort();
@@ -102,13 +101,15 @@ export class DumpPanel {
       async ({ exportOptions }) => {
         const conn = this.connectionManager.getConnection(this.opts.connectionId);
         if (!conn) return { preview: '' };
-        const binary = (await this.getBinary('export')) ?? 'mysqldump';
+        const detected = await this.getBinary('export');
+        const binary = detected ?? 'mysqldump';
+        const flavor = detected ? await detectDumpFlavor(detected) : 'mysql';
         const endpoint =
           this.connectionManager.getTunnelEndpoint(this.opts.connectionId) ?? {
             host: conn.host,
             port: conn.port,
           };
-        const args = buildMysqldumpArgs(conn, endpoint, exportOptions);
+        const args = buildMysqldumpArgs(conn, endpoint, exportOptions, flavor);
         return { preview: formatCommandPreview(binary, args) };
       }
     );
@@ -118,13 +119,15 @@ export class DumpPanel {
       async ({ importOptions }) => {
         const conn = this.connectionManager.getConnection(this.opts.connectionId);
         if (!conn) return { preview: '' };
-        const binary = (await this.getBinary('import')) ?? 'mysql';
+        const detected = await this.getBinary('import');
+        const binary = detected ?? 'mysql';
+        const flavor = detected ? await detectDumpFlavor(detected) : 'mysql';
         const endpoint =
           this.connectionManager.getTunnelEndpoint(this.opts.connectionId) ?? {
             host: conn.host,
             port: conn.port,
           };
-        const args = buildMysqlImportArgs(conn, endpoint, importOptions);
+        const args = buildMysqlImportArgs(conn, endpoint, importOptions, flavor);
         return { preview: formatCommandPreview(binary, args) };
       }
     );
@@ -167,12 +170,13 @@ export class DumpPanel {
             'mysqldump binary not found. Install MySQL client tools or set datagrid.mysql.mysqldumpPath.'
           );
         }
+        const flavor = await detectDumpFlavor(binary);
         this.abortController = new AbortController();
         try {
           return await this.connectionManager.withResolvedEndpoint(
             this.opts.connectionId,
             async (endpoint, config, secrets) => {
-              const args = buildMysqldumpArgs(config, endpoint, exportOptions);
+              const args = buildMysqldumpArgs(config, endpoint, exportOptions, flavor);
               const res = await runMysqldump(
                 binary,
                 args,
@@ -210,12 +214,13 @@ export class DumpPanel {
         if (conn?.readOnly) {
           throw new Error('Target connection is Read-Only. Import is blocked.');
         }
+        const flavor = await detectDumpFlavor(binary);
         this.abortController = new AbortController();
         try {
           return await this.connectionManager.withResolvedEndpoint(
             this.opts.connectionId,
             async (endpoint, config, secrets) => {
-              const args = buildMysqlImportArgs(config, endpoint, importOptions);
+              const args = buildMysqlImportArgs(config, endpoint, importOptions, flavor);
               const res = await runMysqlImport(
                 binary,
                 args,
@@ -245,39 +250,5 @@ export class DumpPanel {
     this.rpc.handle('dump/close', () => {
       this.panel.dispose();
     });
-  }
-
-  private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {
-    const webviewDir = path.join(this.extensionUri.fsPath, 'dist', 'webview');
-    if (!existsSync(webviewDir)) return undefined;
-    const files = readdirSync(webviewDir);
-    const cssFile = files.find((f) => f === 'style.css') ?? files.find((f) => f.endsWith('.css'));
-    return cssFile
-      ? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', cssFile))
-      : undefined;
-  }
-
-  private buildHtml(webview: vscode.Webview): string {
-    const nonce = createNonce();
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'dump.js')
-    );
-    const styleUri = this.resolveStylesheetUri(webview);
-    const styleTag = styleUri ? `<link rel="stylesheet" href="${styleUri.toString()}" />` : '';
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
-  <title>DataGrid Dump / Import</title>
-  ${styleTag}
-</head>
-<body>
-  <div id="app"></div>
-  <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
   }
 }

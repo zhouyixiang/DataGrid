@@ -218,6 +218,17 @@ export function isMutatingStatement(sql: string): boolean {
     'REVOKE',
     'LOCK',
     'CALL',
+    'LOAD',
+    'HANDLER',
+    'FLUSH',
+    'RESET',
+    'PURGE',
+    'KILL',
+    'OPTIMIZE',
+    'REPAIR',
+    'INSTALL',
+    'UNINSTALL',
+    'SHUTDOWN',
   ].includes(firstWord);
 }
 

@@ -148,7 +148,8 @@ export async function transferTablesBetweenSessions(
               message: `Copied ${tableRows.toLocaleString()} row(s) of ${item.sourceTable}`,
             });
           },
-          signal
+          signal,
+          { binaryPreviewBytes: Infinity }
         );
       }
 
@@ -184,12 +185,29 @@ export async function copyTables(
   }
 
   const dialect = registry.get(targetConn.driver).dialect;
-  const sourceSession = await connectionManager.connect(req.sourceConnectionId);
-  const targetSession =
-    req.sourceConnectionId === req.targetConnectionId
-      ? sourceSession
-      : await connectionManager.connect(req.targetConnectionId);
+  if (targetConn.readOnly) {
+    throw new Error('Target connection is Read-Only. Table copy is blocked.');
+  }
 
+  const sourceSession = await connectionManager.connect(req.sourceConnectionId);
+  if (req.sourceConnectionId === req.targetConnectionId) {
+    const dedicated = await connectionManager.openDedicatedSession(req.targetConnectionId);
+    try {
+      return await transferTablesBetweenSessions(
+        sourceSession,
+        dedicated.session,
+        dialect,
+        req,
+        targetConn.readOnly,
+        onProgress,
+        signal
+      );
+    } finally {
+      await dedicated.dispose();
+    }
+  }
+
+  const targetSession = await connectionManager.connect(req.targetConnectionId);
   return transferTablesBetweenSessions(
     sourceSession,
     targetSession,

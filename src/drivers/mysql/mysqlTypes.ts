@@ -174,7 +174,8 @@ export function mapMysqlNativeType(
 }
 
 function toBinaryPreview(buf: Buffer, maxPreviewBytes: number): CellValue {
-  const slice = buf.byteLength > maxPreviewBytes ? buf.subarray(0, maxPreviewBytes) : buf;
+  const unlimited = !Number.isFinite(maxPreviewBytes) || maxPreviewBytes <= 0;
+  const slice = unlimited || buf.byteLength <= maxPreviewBytes ? buf : buf.subarray(0, maxPreviewBytes);
   return {
     kind: 'binary',
     previewHex: slice.toString('hex').toUpperCase(),

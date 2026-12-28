@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type {
@@ -14,10 +12,7 @@ import type { ExecutionEngine } from '../core/executionEngine.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
 import type { ExportFormat } from '../../shared/models.js';
-
-function createNonce(): string {
-  return randomBytes(16).toString('base64');
-}
+import { buildWebviewHtml } from './webviewHtml.js';
 
 export function exportFileFilters(format: ExportFormat): Record<string, string[]> {
   switch (format) {
@@ -89,7 +84,11 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
     const rpc = new WebviewRpcHost(webviewView.webview);
     this.viewRpc = rpc;
     this.attachHandlers(rpc);
-    webviewView.webview.html = this.buildHtml(webviewView.webview);
+    webviewView.webview.html = buildWebviewHtml(webviewView.webview, this.extensionUri, {
+      entryScript: 'results.js',
+      title: 'DataGrid Results',
+      bodyClass: 'dg-fullpage',
+    });
 
     webviewView.onDidDispose(() => {
       if (this.viewRpc === rpc) {
@@ -127,7 +126,11 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
     const rpc = new WebviewRpcHost(panel.webview);
     this.popoutRpcs.add(rpc);
     this.attachHandlers(rpc, tabId);
-    panel.webview.html = this.buildHtml(panel.webview);
+    panel.webview.html = buildWebviewHtml(panel.webview, this.extensionUri, {
+      entryScript: 'results.js',
+      title: `Result: ${tab.title}`,
+      bodyClass: 'dg-fullpage',
+    });
 
     panel.onDidDispose(() => {
       this.popoutRpcs.delete(rpc);
@@ -179,6 +182,14 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
       this.openPopoutPanel(tabId);
     });
 
+    rpc.handle<{ text: string }, { ok: boolean }>(
+      'results/copyText',
+      async ({ text }) => {
+        await vscode.env.clipboard.writeText(text);
+        return { ok: true };
+      }
+    );
+
     rpc.handle<ResultsCopyRequest, { ok: boolean; bytes: number }>(
       'results/copyFormatted',
       async (params) => {
@@ -222,43 +233,6 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
       }
     );
-  }
-
-  private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {
-    const webviewDir = path.join(this.extensionUri.fsPath, 'dist', 'webview');
-    if (!existsSync(webviewDir)) {
-      return undefined;
-    }
-    const files = readdirSync(webviewDir);
-    const cssFile = files.find((f) => f === 'style.css') ?? files.find((f) => f.endsWith('.css'));
-    if (!cssFile) {
-      return undefined;
-    }
-    return webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', cssFile));
-  }
-
-  private buildHtml(webview: vscode.Webview): string {
-    const nonce = createNonce();
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'results.js')
-    );
-    const styleUri = this.resolveStylesheetUri(webview);
-    const styleTag = styleUri ? `<link rel="stylesheet" href="${styleUri.toString()}" />` : '';
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
-  <title>DataGrid Results</title>
-  ${styleTag}
-</head>
-<body class="dg-fullpage">
-  <div id="app"></div>
-  <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
   }
 
   dispose(): void {

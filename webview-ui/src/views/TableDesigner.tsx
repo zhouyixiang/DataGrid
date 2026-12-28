@@ -98,10 +98,17 @@ export function TableDesigner() {
 
   onMount(async () => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        void rpcCall('designer/cancel');
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'SELECT' ||
+        target?.tagName === 'TEXTAREA'
+      ) {
+        return;
       }
+      e.preventDefault();
+      void rpcCall('designer/cancel');
     };
     window.addEventListener('keydown', onKey);
     onCleanup(() => window.removeEventListener('keydown', onKey));
@@ -221,8 +228,28 @@ export function TableDesigner() {
   };
 
   const handleExecute = async () => {
-    setBusy(true);
     setError(null);
+    const seenCols = new Set<string>();
+    for (const col of columns()) {
+      const name = col.name.trim();
+      if (!name) continue;
+      const lower = name.toLowerCase();
+      if (seenCols.has(lower)) {
+        setActiveTab('columns');
+        setError(`Duplicate column name: "${name}".`);
+        return;
+      }
+      seenCols.add(lower);
+    }
+    for (const fk of foreignKeys()) {
+      if (!fk.name.trim() || !fk.columnName || !fk.referencedTable || !fk.referencedColumn) {
+        setActiveTab('fks');
+        setError(`Foreign key "${fk.name || '(unnamed)'}" is missing a referenced table or column.`);
+        return;
+      }
+    }
+
+    setBusy(true);
     try {
       await rpcCall<{ ok: boolean }, { draft: TableDesignDraft }>('designer/execute', {
         draft: buildDraft(),

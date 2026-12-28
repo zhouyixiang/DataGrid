@@ -50,9 +50,58 @@ describe('nativeTools', () => {
     expect(args).toContain('--triggers');
     expect(args).not.toContain('--events');
     expect(args).toContain('--set-gtid-purged=OFF');
+    expect(args).toContain('--ssl-mode=PREFERRED');
     expect(args).toContain('--where=id > 1');
-    expect(args.slice(-3)).toEqual(['app_db', 'users', 'orders']);
+    expect(args.slice(-4)).toEqual(['--', 'app_db', 'users', 'orders']);
     expect(args.some((a) => a.startsWith('-p') || a.includes('password'))).toBe(false);
+  });
+
+  it('omits --set-gtid-purged=OFF for MariaDB flavor and maps disabled SSL to --skip-ssl', () => {
+    const args = buildMysqldumpArgs(
+      { ...conn, ssl: { mode: 'disabled' } },
+      { host: '127.0.0.1', port: 3306 },
+      {
+        database: 'app_db',
+        tables: [],
+        mode: 'structure_and_data',
+        singleTransaction: true,
+        routines: false,
+        triggers: false,
+        events: false,
+        addDropTable: false,
+        hexBlob: false,
+        disableGtidPurged: true,
+        gzip: false,
+        extraArgs: '',
+      },
+      'mariadb'
+    );
+    expect(args).not.toContain('--set-gtid-purged=OFF');
+    expect(args).toContain('--skip-ssl');
+    expect(args.slice(-2)).toEqual(['--', 'app_db']);
+  });
+
+  it('rejects null bytes in database or table names', () => {
+    expect(() =>
+      buildMysqldumpArgs(
+        conn,
+        { host: '127.0.0.1', port: 3306 },
+        {
+          database: 'app\0db',
+          tables: [],
+          mode: 'data_only',
+          singleTransaction: false,
+          routines: false,
+          triggers: false,
+          events: false,
+          addDropTable: false,
+          hexBlob: false,
+          disableGtidPurged: false,
+          gzip: false,
+          extraArgs: '',
+        }
+      )
+    ).toThrow(/null byte/i);
   });
 
   it('builds mysql import args cleanly without password in argv', () => {
@@ -70,8 +119,10 @@ describe('nativeTools', () => {
       '-h127.0.0.1',
       '-P54321',
       '-uadmin',
+      '--ssl-mode=PREFERRED',
       '--force',
       '--default-character-set=utf8mb4',
+      '--',
       'app_db',
     ]);
   });

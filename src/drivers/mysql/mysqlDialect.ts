@@ -27,6 +27,33 @@ function escapeSqlString(value: string): string {
     .replace(/\0/g, '\\0');
 }
 
+const VALID_INDEX_TYPES = new Set(['BTREE', 'HASH', 'FULLTEXT', 'SPATIAL', 'RTREE']);
+const VALID_FK_ACTIONS = new Set(['RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT']);
+
+export function sanitizeSqlIdentifierToken(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!/^[A-Za-z0-9_]+$/.test(trimmed)) {
+    throw new Error(`Invalid ${label}: "${value}". Only alphanumeric characters and underscores are allowed.`);
+  }
+  return trimmed;
+}
+
+export function sanitizeIndexType(value: string): string {
+  const upper = (value || 'BTREE').trim().toUpperCase();
+  if (!VALID_INDEX_TYPES.has(upper)) {
+    throw new Error(`Invalid index type: "${value}".`);
+  }
+  return upper;
+}
+
+export function sanitizeFkAction(value: string): string {
+  const upper = (value || 'RESTRICT').trim().toUpperCase();
+  if (!VALID_FK_ACTIONS.has(upper)) {
+    throw new Error(`Invalid foreign key action: "${value}".`);
+  }
+  return upper;
+}
+
 export class MySqlDialect implements ISqlDialect {
   quoteIdentifier(name: string): string {
     return `\`${name.replace(/`/g, '``')}\``;
@@ -243,20 +270,29 @@ export class MySqlDialect implements ISqlDialect {
   }
 
   private buildIndexDefinition(idx: EditableIndex): string {
+    const idxType = sanitizeIndexType(idx.type);
     const prefix = idx.isUnique
       ? 'UNIQUE INDEX'
-      : idx.type.toUpperCase() === 'FULLTEXT'
+      : idxType === 'FULLTEXT'
         ? 'FULLTEXT INDEX'
-        : 'INDEX';
+        : idxType === 'SPATIAL'
+          ? 'SPATIAL INDEX'
+          : 'INDEX';
     const cols = idx.columns
       .map((c) => {
         const quoted = this.quoteIdentifier(c.columnName);
-        return c.subPart ? `${quoted}(${c.subPart})` : quoted;
+        if (c.subPart !== undefined && c.subPart !== null) {
+          if (!Number.isInteger(c.subPart) || c.subPart <= 0) {
+            throw new Error(`Invalid index prefix length for column "${c.columnName}": ${String(c.subPart)}`);
+          }
+          return `${quoted}(${c.subPart})`;
+        }
+        return quoted;
       })
       .join(', ');
     const using =
-      idx.type && idx.type.toUpperCase() !== 'FULLTEXT' && idx.type.toUpperCase() !== 'BTREE'
-        ? ` USING ${idx.type.toUpperCase()}`
+      idxType !== 'FULLTEXT' && idxType !== 'SPATIAL' && idxType !== 'BTREE'
+        ? ` USING ${idxType}`
         : '';
     const comment = idx.comment.trim() ? ` COMMENT '${escapeSqlString(idx.comment.trim())}'` : '';
     return `${prefix} ${this.quoteIdentifier(idx.name.trim())} (${cols})${using}${comment}`;
@@ -266,16 +302,18 @@ export class MySqlDialect implements ISqlDialect {
     const refTable = fk.referencedDatabase
       ? `${this.quoteIdentifier(fk.referencedDatabase)}.${this.quoteIdentifier(fk.referencedTable)}`
       : this.quoteIdentifier(fk.referencedTable);
-    return `CONSTRAINT ${this.quoteIdentifier(fk.name.trim())} FOREIGN KEY (${this.quoteIdentifier(fk.columnName)}) REFERENCES ${refTable} (${this.quoteIdentifier(fk.referencedColumn)}) ON DELETE ${fk.onDelete || 'RESTRICT'} ON UPDATE ${fk.onUpdate || 'RESTRICT'}`;
+    const onDelete = sanitizeFkAction(fk.onDelete || 'RESTRICT');
+    const onUpdate = sanitizeFkAction(fk.onUpdate || 'RESTRICT');
+    return `CONSTRAINT ${this.quoteIdentifier(fk.name.trim())} FOREIGN KEY (${this.quoteIdentifier(fk.columnName)}) REFERENCES ${refTable} (${this.quoteIdentifier(fk.referencedColumn)}) ON DELETE ${onDelete} ON UPDATE ${onUpdate}`;
   }
 
   buildCreateDatabaseSql(spec: DatabaseSpec): string {
     const parts = [`CREATE DATABASE ${this.quoteIdentifier(spec.name.trim())}`];
     if (spec.charset?.trim()) {
-      parts.push(`CHARACTER SET ${spec.charset.trim()}`);
+      parts.push(`CHARACTER SET ${sanitizeSqlIdentifierToken(spec.charset, 'character set')}`);
     }
     if (spec.collation?.trim()) {
-      parts.push(`COLLATE ${spec.collation.trim()}`);
+      parts.push(`COLLATE ${sanitizeSqlIdentifierToken(spec.collation, 'collation')}`);
     }
     return `${parts.join(' ')};`;
   }
@@ -283,10 +321,10 @@ export class MySqlDialect implements ISqlDialect {
   buildAlterDatabaseSql(spec: DatabaseSpec): string {
     const parts = [`ALTER DATABASE ${this.quoteIdentifier(spec.name.trim())}`];
     if (spec.charset?.trim()) {
-      parts.push(`CHARACTER SET ${spec.charset.trim()}`);
+      parts.push(`CHARACTER SET ${sanitizeSqlIdentifierToken(spec.charset, 'character set')}`);
     }
     if (spec.collation?.trim()) {
-      parts.push(`COLLATE ${spec.collation.trim()}`);
+      parts.push(`COLLATE ${sanitizeSqlIdentifierToken(spec.collation, 'collation')}`);
     }
     return `${parts.join(' ')};`;
   }
@@ -328,9 +366,15 @@ export class MySqlDialect implements ISqlDialect {
     }
 
     const tableOpts: string[] = [];
-    if (draft.engine?.trim()) tableOpts.push(`ENGINE=${draft.engine.trim()}`);
-    if (draft.charset?.trim()) tableOpts.push(`DEFAULT CHARSET=${draft.charset.trim()}`);
-    if (draft.collation?.trim()) tableOpts.push(`COLLATE=${draft.collation.trim()}`);
+    if (draft.engine?.trim()) {
+      tableOpts.push(`ENGINE=${sanitizeSqlIdentifierToken(draft.engine, 'engine')}`);
+    }
+    if (draft.charset?.trim()) {
+      tableOpts.push(`DEFAULT CHARSET=${sanitizeSqlIdentifierToken(draft.charset, 'character set')}`);
+    }
+    if (draft.collation?.trim()) {
+      tableOpts.push(`COLLATE=${sanitizeSqlIdentifierToken(draft.collation, 'collation')}`);
+    }
     if (draft.comment.trim()) tableOpts.push(`COMMENT='${escapeSqlString(draft.comment.trim())}'`);
 
     const suffix = tableOpts.length > 0 ? ` ${tableOpts.join(' ')}` : '';
@@ -464,14 +508,16 @@ export class MySqlDialect implements ISqlDialect {
 
     // 9. Table options
     if (draft.engine?.trim() && draft.engine.trim() !== (original.engine ?? '')) {
-      clauses.push(`ENGINE=${draft.engine.trim()}`);
+      clauses.push(`ENGINE=${sanitizeSqlIdentifierToken(draft.engine, 'engine')}`);
     }
     if (draft.comment.trim() !== (original.comment ?? '')) {
       clauses.push(`COMMENT='${escapeSqlString(draft.comment.trim())}'`);
     }
     if (draft.collation?.trim() && draft.collation.trim() !== (original.collation ?? '')) {
-      const cs = draft.charset?.trim() ? `CHARACTER SET ${draft.charset.trim()} ` : '';
-      clauses.push(`CONVERT TO ${cs}COLLATE ${draft.collation.trim()}`);
+      const cs = draft.charset?.trim()
+        ? `CHARACTER SET ${sanitizeSqlIdentifierToken(draft.charset, 'character set')} `
+        : '';
+      clauses.push(`CONVERT TO ${cs}COLLATE ${sanitizeSqlIdentifierToken(draft.collation, 'collation')}`);
     }
 
     // 10. Rename table

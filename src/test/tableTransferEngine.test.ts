@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  copyTables,
   rewriteCreateTableDdl,
   transferTablesBetweenSessions,
 } from '../core/tableTransferEngine.js';
+import type { ConnectionManager } from '../core/connectionManager.js';
+import type { DriverRegistry } from '../drivers/registry.js';
 import { MySqlDialect } from '../drivers/mysql/mysqlDialect.js';
-import type { IDbSession } from '../drivers/types.js';
+import type { IDbSession, StreamQueryOptions } from '../drivers/types.js';
 
 describe('tableTransferEngine', () => {
   const dialect = new MySqlDialect();
@@ -23,7 +26,15 @@ describe('tableTransferEngine', () => {
       async getObjectDDL() {
         return 'CREATE TABLE `users` (`id` int, `name` varchar(50)) ENGINE=InnoDB AUTO_INCREMENT=5';
       },
-      async streamQuery(_sql: string, _params: unknown[], _batch: number, onBatch: Function) {
+      async streamQuery(
+        _sql: string,
+        _params: unknown[],
+        _batch: number,
+        onBatch: Function,
+        _signal?: AbortSignal,
+        opts?: StreamQueryOptions
+      ) {
+        expect(opts?.binaryPreviewBytes).toBe(Infinity);
         await onBatch(
           [
             [{ kind: 'number', value: '1' }, { kind: 'text', value: 'Alice' }],
@@ -103,5 +114,52 @@ describe('tableTransferEngine', () => {
         () => undefined
       )
     ).rejects.toThrow(/Read-Only/i);
+  });
+
+  it('uses a dedicated target session when copying between databases on the same connection', async () => {
+    const dispose = vi.fn(async () => undefined);
+    const sourceSession = {
+      async getObjectDDL() {
+        return 'CREATE TABLE `a` (`id` int)';
+      },
+      async streamQuery() {
+        return 0;
+      },
+    } as unknown as IDbSession;
+    const dedicatedTargetSession = {
+      async useDatabase() {},
+      async execute() {
+        return { columns: [], rows: [], rowCount: 0, durationMs: 1 };
+      },
+    } as unknown as IDbSession;
+
+    const cm = {
+      getConnection: () => ({ id: 'same', driver: 'mysql', readOnly: false }),
+      connect: vi.fn(async () => sourceSession),
+      openDedicatedSession: vi.fn(async () => ({ session: dedicatedTargetSession, dispose })),
+    } as unknown as ConnectionManager;
+    const registry = { get: () => ({ dialect }) } as unknown as DriverRegistry;
+
+    await copyTables(
+      cm,
+      registry,
+      {
+        sourceConnectionId: 'same',
+        sourceDatabase: 'db1',
+        targetConnectionId: 'same',
+        targetDatabase: 'db2',
+        tables: [{ sourceTable: 'a', targetTable: 'a_copy' }],
+        mode: 'structure_and_data',
+        conflictStrategy: 'drop_recreate',
+        disableForeignKeyChecks: false,
+        resetAutoIncrement: false,
+        batchSize: 100,
+      },
+      () => undefined
+    );
+
+    expect(cm.connect).toHaveBeenCalledTimes(1);
+    expect(cm.openDedicatedSession).toHaveBeenCalledWith('same');
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

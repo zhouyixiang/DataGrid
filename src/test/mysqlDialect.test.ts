@@ -125,4 +125,143 @@ describe('MySqlDialect', () => {
       );
     });
   });
+
+  describe('DDL identifier & clause validation', () => {
+    it('rejects SQL injection payloads in charset, collation, engine, index type, and FK actions', () => {
+      expect(() =>
+        dialect.buildCreateDatabaseSql({
+          name: 'app',
+          charset: 'utf8mb4; DROP TABLE users;--',
+        })
+      ).toThrow(/Invalid character set/);
+
+      expect(() =>
+        dialect.buildAlterDatabaseSql({
+          name: 'app',
+          collation: 'utf8mb4_bin; --',
+        })
+      ).toThrow(/Invalid collation/);
+
+      expect(() =>
+        dialect.buildCreateTableSql({
+          database: 'app',
+          tableName: 't',
+          engine: 'InnoDB; DROP DATABASE app',
+          comment: '',
+          columns: [
+            {
+              id: '1',
+              name: 'id',
+              type: 'int',
+              nullable: false,
+              defaultValue: null,
+              isPrimaryKey: true,
+              isAutoIncrement: false,
+              comment: '',
+            },
+          ],
+          indexes: [],
+          foreignKeys: [],
+        })
+      ).toThrow(/Invalid engine/);
+
+      expect(() =>
+        dialect.buildCreateTableSql({
+          database: 'app',
+          tableName: 't',
+          engine: 'InnoDB',
+          comment: '',
+          columns: [
+            {
+              id: '1',
+              name: 'id',
+              type: 'int',
+              nullable: false,
+              defaultValue: null,
+              isPrimaryKey: true,
+              isAutoIncrement: false,
+              comment: '',
+            },
+          ],
+          indexes: [
+            {
+              id: 'i1',
+              name: 'idx1',
+              isUnique: false,
+              type: 'BTREE; SELECT 1',
+              columns: [{ columnName: 'id' }],
+              comment: '',
+            },
+          ],
+          foreignKeys: [],
+        })
+      ).toThrow(/Invalid index type/);
+
+      expect(() =>
+        dialect.buildCreateTableSql({
+          database: 'app',
+          tableName: 't',
+          engine: 'InnoDB',
+          comment: '',
+          columns: [
+            {
+              id: '1',
+              name: 'id',
+              type: 'int',
+              nullable: false,
+              defaultValue: null,
+              isPrimaryKey: true,
+              isAutoIncrement: false,
+              comment: '',
+            },
+          ],
+          indexes: [
+            {
+              id: 'i1',
+              name: 'idx1',
+              isUnique: false,
+              type: 'BTREE',
+              columns: [{ columnName: 'id', subPart: -1 }],
+              comment: '',
+            },
+          ],
+          foreignKeys: [],
+        })
+      ).toThrow(/Invalid index prefix length/);
+
+      expect(() =>
+        dialect.buildCreateTableSql({
+          database: 'app',
+          tableName: 't',
+          engine: 'InnoDB',
+          comment: '',
+          columns: [
+            {
+              id: '1',
+              name: 'user_id',
+              type: 'int',
+              nullable: false,
+              defaultValue: null,
+              isPrimaryKey: false,
+              isAutoIncrement: false,
+              comment: '',
+            },
+          ],
+          indexes: [],
+          foreignKeys: [
+            {
+              id: 'fk1',
+              name: 'fk_u',
+              columnName: 'user_id',
+              referencedDatabase: 'app',
+              referencedTable: 'users',
+              referencedColumn: 'id',
+              onUpdate: 'RESTRICT',
+              onDelete: 'CASCADE; DROP TABLE users',
+            },
+          ],
+        })
+      ).toThrow(/Invalid foreign key action/);
+    });
+  });
 });

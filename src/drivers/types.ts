@@ -63,6 +63,10 @@ export interface StreamQueryMeta {
   columns: QueryColumn[];
 }
 
+export interface StreamQueryOptions {
+  binaryPreviewBytes?: number;
+}
+
 export interface IDbSession {
   execute(sql: string, params?: unknown[], options?: ExecuteOptions): Promise<QueryResult>;
   streamQuery(
@@ -70,8 +74,11 @@ export interface IDbSession {
     params: unknown[],
     batchSize: number,
     onBatch: (rows: CellValue[][], meta: StreamQueryMeta) => Promise<void>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: StreamQueryOptions
   ): Promise<number>;
+  isAlive?(): boolean;
+  onDidClose?(listener: () => void): { dispose(): void };
   cancelCurrentQuery(): Promise<void>;
   useDatabase(database: string): Promise<void>;
   beginTransaction(): Promise<void>;

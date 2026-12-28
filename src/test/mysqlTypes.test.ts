@@ -129,5 +129,17 @@ describe('mysqlTypes', () => {
         value: '1234567890123456789',
       });
     });
+
+    it('preserves full binary buffers without truncation when maxPreviewBytes is Infinity', () => {
+      const unlimitedCast = createMysqlTypeCast(Infinity);
+      const large = Buffer.alloc(512, 0xab);
+      const cell = unlimitedCast(makeField({ type: 'BLOB' }), () => large);
+      expect(cell.kind).toBe('binary');
+      if (cell.kind === 'binary') {
+        expect(cell.byteLength).toBe(512);
+        expect(cell.previewHex.length).toBe(1024);
+        expect(cell.previewHex).toBe(large.toString('hex').toUpperCase());
+      }
+    });
   });
 });

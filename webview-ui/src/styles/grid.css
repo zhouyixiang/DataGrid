@@ -29,6 +29,38 @@ body.dg-fullpage #app {
   min-height: 30px;
 }
 
+.dg-tab-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 4px;
+  flex: none;
+}
+
+.dg-tab-item:hover {
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.05));
+}
+
+.dg-tab-item.active {
+  background: var(--dg-bg);
+}
+
+.dg-tab-item.active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--dg-focus);
+}
+
+.dg-tab-item .dg-tab {
+  padding-inline-end: 4px;
+}
+
+.dg-tab-item .dg-tab[aria-selected='true']::after {
+  display: none;
+}
+
 .dg-tab {
   position: relative;
   display: inline-flex;
@@ -175,6 +207,11 @@ body.dg-fullpage #app {
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
   background: var(--dg-bg);
+}
+
+.dg-grid-scroll:focus-visible {
+  outline: 1px solid var(--dg-focus);
+  outline-offset: -1px;
 }
 
 .dg-grid-inner {
@@ -577,6 +614,38 @@ body.dg-fullpage #app {
 }
 
 /* Modal overlay */
+dialog.dg-dialog {
+  width: min(480px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  background: var(--vscode-editorWidget-background, var(--dg-bg));
+  color: var(--dg-fg);
+  border: 1px solid var(--dg-border);
+  border-radius: 4px;
+  padding: 16px 18px;
+  gap: 12px;
+}
+
+dialog.dg-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.dg-dialog h1 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 .dg-modal-backdrop {
   position: fixed;
   inset: 0;

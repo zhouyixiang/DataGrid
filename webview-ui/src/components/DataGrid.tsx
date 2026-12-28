@@ -38,6 +38,7 @@ export interface DataGridProps {
     rows: CellValue[][],
     options: ExportOptions
   ) => Promise<void>;
+  onCopyText?: (text: string) => Promise<void>;
   onExport?: (
     columns: QueryColumn[],
     rows: CellValue[][],
@@ -532,6 +533,21 @@ export function DataGrid(props: DataGridProps) {
     return orderedIndices().map((orig) => props.rows[orig] ?? []);
   };
 
+  const copyPlainText = async (text: string, label = 'Copied to clipboard.') => {
+    try {
+      if (props.onCopyText) {
+        await props.onCopyText(text);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      setStatusNotice(label);
+      setTimeout(() => setStatusNotice(''), 2000);
+    } catch {
+      setStatusNotice('Failed to copy to clipboard.');
+      setTimeout(() => setStatusNotice(''), 2500);
+    }
+  };
+
   const copySelection = async (fmt?: ExportFormat) => {
     if (!props.onCopyFormatted) {
       return;
@@ -606,13 +622,97 @@ export function DataGrid(props: DataGridProps) {
   const totalHeight = () => rowVirtualizer.getTotalSize();
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !editingCell()) {
-      const target = e.target as HTMLElement | null;
-      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
-        return;
-      }
+    if (editingCell() || exportOpen() || exprModalTarget() || inspectorExpanded()) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'SELECT'
+    ) {
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       void copySelection();
+      return;
+    }
+
+    const rowOrder = orderedIndices();
+    const numRows = rotated() ? props.columns.length : rowOrder.length;
+    const numCols = rotated() ? rowOrder.length : props.columns.length;
+    if (numRows === 0 || numCols === 0) {
+      return;
+    }
+
+    const act = activeCell();
+    const getVisualPos = () => {
+      if (!act) {
+        return { vRow: 0, vCol: 0 };
+      }
+      if (rotated()) {
+        const vCol = Math.max(0, rowOrder.indexOf(act.row));
+        return { vRow: Math.max(0, Math.min(act.col, numRows - 1)), vCol };
+      }
+      const vRow = Math.max(0, rowOrder.indexOf(act.row));
+      return { vRow, vCol: Math.max(0, Math.min(act.col, numCols - 1)) };
+    };
+
+    const moveToVisual = (vRow: number, vCol: number) => {
+      const r = Math.max(0, Math.min(vRow, numRows - 1));
+      const c = Math.max(0, Math.min(vCol, numCols - 1));
+      const origRow = rotated() ? (rowOrder[c] ?? c) : (rowOrder[r] ?? r);
+      const origCol = rotated() ? r : c;
+      selectCell(origRow, origCol);
+      rowVirtualizer.scrollToIndex(r, { align: 'auto' });
+      colVirtualizer.scrollToIndex(c, { align: 'auto' });
+    };
+
+    const { vRow, vCol } = getVisualPos();
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveToVisual(act ? vRow + 1 : 0, act ? vCol : 0);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveToVisual(act ? vRow - 1 : 0, act ? vCol : 0);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      moveToVisual(act ? vRow : 0, act ? vCol + 1 : 0);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      moveToVisual(act ? vRow : 0, act ? vCol - 1 : 0);
+    } else if (e.key === 'Tab' && act && target === scrollRef) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (vCol > 0) moveToVisual(vRow, vCol - 1);
+        else if (vRow > 0) moveToVisual(vRow - 1, numCols - 1);
+      } else {
+        if (vCol < numCols - 1) moveToVisual(vRow, vCol + 1);
+        else if (vRow < numRows - 1) moveToVisual(vRow + 1, 0);
+      }
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      moveToVisual(e.ctrlKey || e.metaKey ? 0 : vRow, 0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      moveToVisual(e.ctrlKey || e.metaKey ? numRows - 1 : vRow, numCols - 1);
+    } else if ((e.key === 'Enter' || e.key === 'F2') && act && target === scrollRef) {
+      e.preventDefault();
+      beginEdit(act.row, act.col);
+    } else if (
+      (e.key === 'Delete' || e.key === 'Backspace') &&
+      props.editable &&
+      act &&
+      target === scrollRef
+    ) {
+      e.preventDefault();
+      props.onCellChange?.(act.row, act.col, { kind: 'null' });
+      syncEditorDraftFromActive(act.row, act.col);
+      setStatusNotice('Set cell to NULL (pending submit)');
+      setTimeout(() => setStatusNotice(''), 2000);
     }
   };
 
@@ -698,7 +798,7 @@ export function DataGrid(props: DataGridProps) {
         <button
           type="button"
           class="dg-tool-btn"
-          onClick={() => void navigator.clipboard?.writeText(draftText())}
+          onClick={() => void copyPlainText(draftText(), 'Copied value to clipboard.')}
         >
           Copy
         </button>
@@ -1217,7 +1317,7 @@ export function DataGrid(props: DataGridProps) {
               class="dg-context-item"
               onClick={() => {
                 const cell = props.rows[menu().row]?.[menu().col];
-                void navigator.clipboard?.writeText(cellEditableText(cell));
+                void copyPlainText(cellEditableText(cell), 'Copied cell value.');
                 setContextMenu(null);
               }}
             >

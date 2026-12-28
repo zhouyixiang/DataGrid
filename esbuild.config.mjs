@@ -10,6 +10,7 @@ const buildOptions = {
   platform: 'node',
   target: 'node20',
   format: 'cjs',
+  minify: !watch,
   sourcemap: true,
   external: ['vscode', 'cpu-features', '*.node'],
   logLevel: 'info',

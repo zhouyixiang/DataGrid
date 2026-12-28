@@ -48,9 +48,12 @@ describe('buildConnectionOptions', () => {
     expect(required.ssl).toEqual({ rejectUnauthorized: false });
   });
 
-  it('enables strict cert verification for verify_ca and verify_identity modes', async () => {
+  it('distinguishes verify_ca (CA only) from verify_identity (CA + hostname)', async () => {
     const verifyCa = await buildConnectionOptions(makeResolved('verify_ca'));
-    expect(verifyCa.ssl).toEqual({ rejectUnauthorized: true });
+    expect(verifyCa.ssl).toMatchObject({ rejectUnauthorized: true });
+    expect(
+      typeof (verifyCa.ssl as { checkServerIdentity?: unknown }).checkServerIdentity
+    ).toBe('function');
 
     const verifyId = await buildConnectionOptions(makeResolved('verify_identity'));
     expect(verifyId.ssl).toEqual({ rejectUnauthorized: true });

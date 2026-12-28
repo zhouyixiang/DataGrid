@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import * as path from 'node:path';
 import mysql, { type Connection, type ConnectionOptions, type FieldPacket, type ResultSetHeader } from 'mysql2/promise';
 import type {
   CellValue,
@@ -25,6 +27,7 @@ import type {
   IDatabaseDriver,
   IDbSession,
   StreamQueryMeta,
+  StreamQueryOptions,
 } from '../types.js';
 import { MySqlDialect } from './mysqlDialect.js';
 import {
@@ -55,11 +58,12 @@ export const MYSQL_DRIVER_DESCRIPTOR: DriverDescriptor = {
 };
 
 function expandHome(filePath: string): string {
+  const home = homedir();
   if (filePath === '~') {
-    return process.env.HOME ?? filePath;
+    return home;
   }
-  if (filePath.startsWith('~/')) {
-    return `${process.env.HOME ?? ''}${filePath.slice(1)}`;
+  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+    return path.join(home, filePath.slice(2));
   }
   return filePath;
 }
@@ -75,6 +79,11 @@ async function buildSslOptions(
   const ssl: NonNullable<Exclude<ConnectionOptions['ssl'], string>> = {
     rejectUnauthorized: mode === 'verify_ca' || mode === 'verify_identity',
   };
+
+  if (mode === 'verify_ca') {
+    // Verify CA certificate chain without hostname verification (matches MySQL VERIFY_CA)
+    (ssl as Record<string, unknown>).checkServerIdentity = () => undefined;
+  }
 
   if (caPath?.trim()) {
     ssl.ca = await readFile(expandHome(caPath.trim()));
@@ -106,6 +115,8 @@ export async function buildConnectionOptions(
     password: secrets.password ?? '',
     database: config.defaultDatabase || undefined,
     connectTimeout: config.connectTimeoutMs || 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 30000,
     supportBigNumbers: true,
     bigNumberStrings: true,
     dateStrings: true,
@@ -204,12 +215,51 @@ function isResultSetHeader(value: unknown): value is ResultSetHeader {
 export class MySqlSession implements IDbSession {
   private readonly dialect = new MySqlDialect();
   private readonly cast = createMysqlTypeCast(256);
+  private readonly closeListeners = new Set<() => void>();
   private closed = false;
 
   constructor(
     private readonly connection: Connection,
     private readonly baseOptions: ConnectionOptions
-  ) {}
+  ) {
+    const markClosed = () => {
+      if (this.closed) {
+        return;
+      }
+      this.closed = true;
+      for (const listener of this.closeListeners) {
+        listener();
+      }
+      this.closeListeners.clear();
+    };
+
+    const attach = (emitter: unknown) => {
+      if (emitter && typeof (emitter as { on?: unknown }).on === 'function') {
+        const ee = emitter as { on(event: string, fn: (...args: unknown[]) => void): void };
+        ee.on('error', () => markClosed());
+        ee.on('end', () => markClosed());
+      }
+    };
+    attach(connection);
+    attach((connection as unknown as { connection?: unknown }).connection);
+  }
+
+  isAlive(): boolean {
+    return !this.closed;
+  }
+
+  onDidClose(listener: () => void): { dispose(): void } {
+    if (this.closed) {
+      listener();
+      return { dispose: () => undefined };
+    }
+    this.closeListeners.add(listener);
+    return {
+      dispose: () => {
+        this.closeListeners.delete(listener);
+      },
+    };
+  }
 
   get threadId(): number | undefined {
     return this.connection.threadId;
@@ -286,7 +336,8 @@ export class MySqlSession implements IDbSession {
     params: unknown[],
     batchSize: number,
     onBatch: (rows: CellValue[][], meta: StreamQueryMeta) => Promise<void>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: StreamQueryOptions
   ): Promise<number> {
     const rawConn = (
       this.connection as unknown as {
@@ -299,11 +350,16 @@ export class MySqlSession implements IDbSession {
       }
     ).connection;
 
+    const castFn =
+      options?.binaryPreviewBytes !== undefined
+        ? createMysqlTypeCast(options.binaryPreviewBytes)
+        : this.cast;
+
     const queryObj = rawConn.query({
       sql,
       values: params,
       rowsAsArray: true,
-      typeCast: this.cast as unknown as (field: unknown, next: () => unknown) => unknown,
+      typeCast: castFn as unknown as (field: unknown, next: () => unknown) => unknown,
     });
 
     let columns: QueryColumn[] = [];
@@ -404,6 +460,7 @@ export class MySqlSession implements IDbSession {
     const control = await mysql.createConnection({
       ...this.baseOptions,
       database: undefined,
+      connectTimeout: 5000,
     });
     try {
       await control.query(`KILL QUERY ${tid}`);
@@ -499,6 +556,7 @@ export class MySqlSession implements IDbSession {
        FROM information_schema.KEY_COLUMN_USAGE kcu
        JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
          ON kcu.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA
+        AND kcu.TABLE_NAME = rc.TABLE_NAME
         AND kcu.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
        WHERE kcu.TABLE_SCHEMA = ?
          AND kcu.TABLE_NAME = ?

@@ -1,21 +1,25 @@
 import { readFile } from 'node:fs/promises';
 import net from 'node:net';
+import { homedir } from 'node:os';
+import * as path from 'node:path';
 import { Client as SshClient, type ConnectConfig } from 'ssh2';
 import type { ConnectionSecrets, SshTunnelConfig } from '../../shared/models.js';
 
 export interface ActiveSshTunnel {
   readonly localHost: string;
   readonly localPort: number;
+  isAlive?(): boolean;
   close(): Promise<void>;
 }
 
 export function expandHomePath(filePath: string): string {
   const trimmed = filePath.trim();
+  const home = homedir();
   if (trimmed === '~') {
-    return process.env.HOME ?? trimmed;
+    return home;
   }
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return `${process.env.HOME ?? ''}${trimmed.slice(1)}`;
+    return path.join(home, trimmed.slice(2));
   }
   return trimmed;
 }
@@ -63,7 +67,9 @@ export async function buildSshConnectConfig(
       config.passphrase = secrets.sshPassphrase;
     }
   } else if (ssh.authMethod === 'agent') {
-    const agentSock = process.env.SSH_AUTH_SOCK;
+    const agentSock =
+      process.env.SSH_AUTH_SOCK ||
+      (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
     if (!agentSock) {
       throw new Error('SSH agent authentication requires SSH_AUTH_SOCK to be set in your environment.');
     }
@@ -84,7 +90,8 @@ export async function openSshTunnel(
   secrets: ConnectionSecrets,
   remoteHost: string,
   remotePort: number,
-  timeoutMs = 15000
+  timeoutMs = 15000,
+  onUnexpectedClose?: () => void
 ): Promise<ActiveSshTunnel> {
   const connectConfig = await buildSshConnectConfig(ssh, secrets, timeoutMs);
   const sshClient = new SshClient();
@@ -166,22 +173,39 @@ export async function openSshTunnel(
   });
 
   let closed = false;
+  const closeTunnel = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    for (const socket of activeSockets) {
+      socket.destroy();
+    }
+    activeSockets.clear();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    sshClient.end();
+  };
+
+  const handleRemoteDrop = () => {
+    if (closed) {
+      return;
+    }
+    void closeTunnel().finally(() => {
+      onUnexpectedClose?.();
+    });
+  };
+  sshClient.on('close', handleRemoteDrop);
+  sshClient.on('end', handleRemoteDrop);
+  sshClient.on('error', handleRemoteDrop);
+
   return {
     localHost: '127.0.0.1',
     localPort,
-    async close(): Promise<void> {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      for (const socket of activeSockets) {
-        socket.destroy();
-      }
-      activeSockets.clear();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-      sshClient.end();
+    isAlive(): boolean {
+      return !closed;
     },
+    close: closeTunnel,
   };
 }

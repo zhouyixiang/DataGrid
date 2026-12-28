@@ -58,7 +58,11 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     const listeners = notificationListeners.get(note.method);
     if (listeners) {
       for (const listener of listeners) {
-        listener(note.params);
+        try {
+          listener(note.params);
+        } catch (err) {
+          console.error(`RPC notification listener failed for "${note.method}":`, err);
+        }
       }
     }
   }
@@ -66,7 +70,8 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
 
 export function rpcCall<TResult, TParams = undefined>(
   method: string,
-  params?: TParams
+  params?: TParams,
+  timeoutMs?: number
 ): Promise<TResult> {
   const id = String(nextId++);
   const req: RpcRequestMessage = {
@@ -77,9 +82,23 @@ export function rpcCall<TResult, TParams = undefined>(
   };
 
   return new Promise<TResult>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (pending.delete(id)) {
+          reject(new Error(`RPC call "${method}" timed out after ${timeoutMs}ms`));
+        }
+      }, timeoutMs);
+    }
     pending.set(id, {
-      resolve: resolve as (value: unknown) => void,
-      reject,
+      resolve: (value: unknown) => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(value as TResult);
+      },
+      reject: (reason: Error) => {
+        if (timer !== undefined) clearTimeout(timer);
+        reject(reason);
+      },
     });
     vscodeApi.postMessage(req);
   });

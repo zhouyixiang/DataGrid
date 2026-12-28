@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { TransactionMode } from '../../shared/models.js';
 import type { ISqlDialect, SqlStatementSpan } from '../drivers/types.js';
 import type { ConnectionManager, StorageLike } from './connectionManager.js';
@@ -23,8 +24,7 @@ export interface ConsoleFileEntry {
 const BINDINGS_STORAGE_KEY = 'datagrid.consoleBindings';
 
 function toFileUri(filePath: string): string {
-  const normalized = path.resolve(filePath).replace(/\\/g, '/');
-  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
+  return pathToFileURL(path.resolve(filePath)).toString();
 }
 
 /**
@@ -118,7 +118,12 @@ export class ConsoleManager {
     if (!this.consolesRootDir || !uri.startsWith('file://')) {
       return undefined;
     }
-    const filePath = decodeURIComponent(uri.replace(/^file:\/\//, ''));
+    let filePath: string;
+    try {
+      filePath = fileURLToPath(uri);
+    } catch {
+      return undefined;
+    }
     const rootResolved = path.resolve(this.consolesRootDir);
     const rel = path.relative(rootResolved, path.resolve(filePath));
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -285,7 +290,14 @@ export class ConsoleManager {
   }
 
   async renameConsole(filePath: string, newName: string): Promise<string> {
-    const clean = newName.trim().endsWith('.sql') ? newName.trim() : `${newName.trim()}.sql`;
+    const raw = newName.trim();
+    if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..') || raw.includes('\0')) {
+      throw new Error(`Invalid console file name: "${newName}"`);
+    }
+    const clean = raw.toLowerCase().endsWith('.sql') ? raw : `${raw}.sql`;
+    if (path.basename(clean) !== clean || clean === '.sql') {
+      throw new Error(`Invalid console file name: "${newName}"`);
+    }
     const nextPath = path.join(path.dirname(filePath), clean);
     await rename(filePath, nextPath);
 

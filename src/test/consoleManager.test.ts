@@ -80,7 +80,18 @@ describe('ConsoleManager persistent consoles', () => {
       const fresh = new ConsoleManager(cm, dir);
       expect(fresh.resolveBinding(`file://${renamed}`)?.connectionId).toBe('conn-a');
 
-      await mgr.deleteConsole(renamed);
+      // Path traversal and separators are rejected in renameConsole
+      await expect(mgr.renameConsole(renamed, '../escape.sql')).rejects.toThrow(/Invalid console file name/);
+      await expect(mgr.renameConsole(renamed, 'sub/file.sql')).rejects.toThrow(/Invalid console file name/);
+      await expect(mgr.renameConsole(renamed, 'sub\\file.sql')).rejects.toThrow(/Invalid console file name/);
+
+      // Handles spaces/special characters in file URIs via pathToFileURL / fileURLToPath
+      const spaced = await mgr.renameConsole(renamed, 'my report #1');
+      expect(path.basename(spaced)).toBe('my report #1.sql');
+      const spacedUri = new URL(`file://${spaced.split('/').map(encodeURIComponent).join('/')}`).toString();
+      expect(fresh.resolveBinding(spacedUri)?.connectionId).toBe('conn-a');
+
+      await mgr.deleteConsole(spaced);
       const afterDelete = await mgr.listConsoles('conn-a');
       expect(afterDelete.map((e) => e.fileName)).toEqual(['console.sql']);
     } finally {

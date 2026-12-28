@@ -56,6 +56,10 @@ export function ResultsPanel() {
     await rpcCall('results/copyFormatted', { columns, rows, options });
   };
 
+  const handleCopyText = async (text: string) => {
+    await rpcCall('results/copyText', { text });
+  };
+
   const handleExport = async (
     tabId: string,
     columns: QueryColumn[],
@@ -71,58 +75,54 @@ export function ResultsPanel() {
       <div class="dg-tabbar" role="tablist" aria-label="Query results tabs">
         <For each={tabs()}>
           {(tab) => (
-            <button
-              type="button"
-              role="tab"
-              class="dg-tab"
-              aria-selected={activeTabId() === tab.id}
-              onClick={() => {
-                setActiveTabId(tab.id);
-                if (!popoutTabId()) {
-                  void rpcCall('results/setActiveTab', { tabId: tab.id });
-                }
-              }}
-            >
-              <span>
-                {tab.isRunning ? '⟳ ' : tab.pinned ? '📌 ' : ''}
-                {tab.title}
-              </span>
+            <div class={`dg-tab-item ${activeTabId() === tab.id ? 'active' : ''}`}>
+              <button
+                type="button"
+                role="tab"
+                class="dg-tab"
+                aria-selected={activeTabId() === tab.id}
+                onClick={() => {
+                  setActiveTabId(tab.id);
+                  if (!popoutTabId()) {
+                    void rpcCall('results/setActiveTab', { tabId: tab.id });
+                  }
+                }}
+              >
+                <span>
+                  {tab.isRunning ? '⟳ ' : tab.pinned ? '📌 ' : ''}
+                  {tab.title}
+                </span>
+              </button>
               <Show when={!popoutTabId()}>
-                <span
-                  role="button"
+                <button
+                  type="button"
                   class="dg-tab-action"
+                  aria-label={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
                   title={tab.pinned ? 'Unpin tab' : 'Pin tab'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void rpcCall('results/togglePin', { tabId: tab.id });
-                  }}
+                  onClick={() => void rpcCall('results/togglePin', { tabId: tab.id })}
                 >
                   {tab.pinned ? '●' : '○'}
-                </span>
-                <span
-                  role="button"
+                </button>
+                <button
+                  type="button"
                   class="dg-tab-action"
+                  aria-label={`Pop out ${tab.title}`}
                   title="Pop out to editor tab"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void rpcCall('results/popOutTab', { tabId: tab.id });
-                  }}
+                  onClick={() => void rpcCall('results/popOutTab', { tabId: tab.id })}
                 >
                   ↗
-                </span>
-                <span
-                  role="button"
+                </button>
+                <button
+                  type="button"
                   class="dg-tab-action"
+                  aria-label={`Close ${tab.title}`}
                   title="Close tab"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void rpcCall('results/closeTab', { tabId: tab.id });
-                  }}
+                  onClick={() => void rpcCall('results/closeTab', { tabId: tab.id })}
                 >
                   ×
-                </span>
+                </button>
               </Show>
-            </button>
+            </div>
           )}
         </For>
 
@@ -265,6 +265,7 @@ export function ResultsPanel() {
                       rows={tab().result!.rows}
                       defaultTableName={tab().result!.columns[0]?.table ?? 'results'}
                       onCopyFormatted={handleCopy}
+                      onCopyText={handleCopyText}
                       onExport={(cols, rows, scope, opts) =>
                         handleExport(tab().id, cols, rows, scope, opts)
                       }

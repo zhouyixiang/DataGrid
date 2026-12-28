@@ -285,16 +285,36 @@ export async function exportStreamToFile(
   }
 
   const stream = createWriteStream(filePath, { encoding: 'utf8' });
+  let streamError: Error | undefined;
+  stream.on('error', (err) => {
+    streamError = err instanceof Error ? err : new Error(String(err));
+  });
   const writeChunk = (text: string) =>
     new Promise<void>((resolve, reject) => {
-      if (!stream.write(text, (err) => (err ? reject(err) : undefined))) {
-        stream.once('drain', resolve);
-      } else {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      const onError = (err: Error) => reject(err);
+      stream.once('error', onError);
+      const ok = stream.write(text, (err) => {
+        stream.off('error', onError);
+        if (err) reject(err);
+      });
+      if (ok) {
+        stream.off('error', onError);
         resolve();
+      } else {
+        stream.once('drain', () => {
+          stream.off('error', onError);
+          if (streamError) reject(streamError);
+          else resolve();
+        });
       }
     });
 
   let rowCount = 0;
+  let bodyError: unknown;
   try {
     const fmt = options.format;
     if (fmt === 'csv' && options.utf8Bom) {
@@ -410,10 +430,28 @@ export async function exportStreamToFile(
       }
       await writeChunk('  </tbody>\n</table>\n');
     }
+  } catch (err) {
+    bodyError = err;
+    throw err;
   } finally {
-    await new Promise<void>((resolve, reject) => {
-      stream.end((err?: Error | null) => (err ? reject(err) : resolve()));
-    });
+    if (bodyError) {
+      stream.destroy();
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        if (streamError) {
+          stream.destroy();
+          reject(streamError);
+          return;
+        }
+        stream.end((err?: Error | null) => {
+          if (err || streamError) {
+            reject(err ?? streamError);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
   }
 
   return { rowCount };

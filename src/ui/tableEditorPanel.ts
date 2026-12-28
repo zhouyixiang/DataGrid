@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { CellValue, ChangesetPreview, GridChangeset, TableDetails } from '../../shared/models.js';
@@ -17,10 +15,9 @@ import type { ExecutionEngine } from '../core/executionEngine.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
 import { defaultExtensionForFormat, exportFileFilters } from './resultsView.js';
+import { buildWebviewHtml } from './webviewHtml.js';
 
-function createNonce(): string {
-  return randomBytes(16).toString('base64');
-}
+const MAX_BUFFERED_EXPORT_BATCHES = 4;
 
 export class TableEditorPanel {
   private static readonly panels = new Map<string, TableEditorPanel>();
@@ -29,6 +26,8 @@ export class TableEditorPanel {
   private readonly rpc: WebviewRpcHost;
   private details: TableDetails | undefined;
   private ddl = '';
+  private table: string;
+  private panelKey: string;
 
   private constructor(
     private readonly extensionUri: vscode.Uri,
@@ -36,10 +35,12 @@ export class TableEditorPanel {
     private readonly registry: DriverRegistry,
     private readonly connectionId: string,
     private readonly database: string,
-    private readonly table: string,
-    private readonly panelKey: string,
+    table: string,
+    panelKey: string,
     private readonly executionEngine?: ExecutionEngine
   ) {
+    this.table = table;
+    this.panelKey = panelKey;
     this.panel = vscode.window.createWebviewPanel(
       'datagrid.tableEditor',
       `${table} (${database})`,
@@ -53,12 +54,52 @@ export class TableEditorPanel {
 
     this.rpc = new WebviewRpcHost(this.panel.webview);
     this.registerHandlers();
-    this.panel.webview.html = this.buildHtml(this.panel.webview);
+    this.panel.webview.html = buildWebviewHtml(this.panel.webview, this.extensionUri, {
+      entryScript: 'tableEditor.js',
+      title: `${this.database}.${this.table}`,
+      bodyClass: 'dg-fullpage',
+    });
 
     this.panel.onDidDispose(() => {
       TableEditorPanel.panels.delete(this.panelKey);
       this.rpc.dispose();
     });
+  }
+
+  static notifyStructureChanged(
+    connectionId: string,
+    database: string,
+    newTable: string,
+    oldTable?: string
+  ): void {
+    const lookupKey = `${connectionId}::${database}::${oldTable ?? newTable}`;
+    const panel = TableEditorPanel.panels.get(lookupKey);
+    if (!panel) {
+      return;
+    }
+    if (oldTable && oldTable !== newTable) {
+      TableEditorPanel.panels.delete(lookupKey);
+      panel.table = newTable;
+      panel.panelKey = `${connectionId}::${database}::${newTable}`;
+      panel.panel.title = `${newTable} (${database})`;
+      TableEditorPanel.panels.set(panel.panelKey, panel);
+    }
+    void panel.refreshAndNotifyStructure();
+  }
+
+  private async refreshAndNotifyStructure(): Promise<void> {
+    try {
+      const session = await this.connectionManager.connect(this.connectionId);
+      const [details, ddl] = await Promise.all([
+        session.getTableDetails(this.database, this.table),
+        session.getObjectDDL({ type: 'table', database: this.database, name: this.table }),
+      ]);
+      this.details = details;
+      this.ddl = ddl;
+      void this.rpc.notify('table/structureChanged', { details, ddl });
+    } catch {
+      // Table may have been dropped or connection lost; user can manually refresh
+    }
   }
 
   static open(
@@ -213,6 +254,14 @@ export class TableEditorPanel {
       return { ok: true, ...res };
     });
 
+    this.rpc.handle<{ text: string }, { ok: boolean }>(
+      'table/copyText',
+      async ({ text }) => {
+        await vscode.env.clipboard.writeText(text);
+        return { ok: true };
+      }
+    );
+
     this.rpc.handle<ResultsCopyRequest, { ok: boolean; bytes: number }>(
       'table/copyFormatted',
       async (params) => {
@@ -239,59 +288,113 @@ export class TableEditorPanel {
 
         try {
           if (params.scope === 'all') {
-            const session = await this.connectionManager.connect(this.connectionId);
-            const whereSql = params.where.trim() ? ` WHERE ${params.where.trim()}` : '';
-            const orderSql = params.orderBy.trim() ? ` ORDER BY ${params.orderBy.trim()}` : '';
-            const fullSql = `SELECT * FROM ${driver.dialect.quoteIdentifier(this.database)}.${driver.dialect.quoteIdentifier(this.table)}${whereSql}${orderSql}`;
+            const abortController = new AbortController();
+            const res = await vscode.window.withProgress(
+              {
+                location: vscode.ProgressLocation.Notification,
+                title: `Exporting ${this.database}.${this.table}...`,
+                cancellable: true,
+              },
+              async (_progress, token) => {
+                const cancelSub = token.onCancellationRequested(() => abortController.abort());
+                try {
+                  const session = await this.connectionManager.connect(this.connectionId);
+                  const whereSql = params.where.trim() ? ` WHERE ${params.where.trim()}` : '';
+                  const orderSql = params.orderBy.trim() ? ` ORDER BY ${params.orderBy.trim()}` : '';
+                  const fullSql = `SELECT * FROM ${driver.dialect.quoteIdentifier(this.database)}.${driver.dialect.quoteIdentifier(this.table)}${whereSql}${orderSql}`;
 
-            const queue: CellValue[][][] = [];
-            let done = false;
-            let streamErr: Error | undefined;
-            let notify: (() => void) | undefined;
+                  const queue: CellValue[][][] = [];
+                  let done = false;
+                  let closedByConsumer = false;
+                  let streamErr: Error | undefined;
+                  let notifyConsumer: (() => void) | undefined;
+                  let notifyProducer: (() => void) | undefined;
 
-            const push = (batch: CellValue[][]) => {
-              queue.push(batch);
-              notify?.();
-              notify = undefined;
-            };
+                  const wakeConsumer = () => {
+                    const fn = notifyConsumer;
+                    notifyConsumer = undefined;
+                    fn?.();
+                  };
+                  const wakeProducer = () => {
+                    const fn = notifyProducer;
+                    notifyProducer = undefined;
+                    fn?.();
+                  };
 
-            const streamPromise = session
-              .streamQuery(fullSql, [], 500, async (batch) => {
-                push(batch);
-              })
-              .then(
-                () => {
-                  done = true;
-                  notify?.();
-                },
-                (err) => {
-                  streamErr = err instanceof Error ? err : new Error(String(err));
-                  done = true;
-                  notify?.();
+                  const push = async (batch: CellValue[][]): Promise<void> => {
+                    while (queue.length >= MAX_BUFFERED_EXPORT_BATCHES && !closedByConsumer && !abortController.signal.aborted) {
+                      await new Promise<void>((resolve) => {
+                        notifyProducer = resolve;
+                      });
+                    }
+                    if (closedByConsumer || abortController.signal.aborted) {
+                      return;
+                    }
+                    queue.push(batch);
+                    wakeConsumer();
+                  };
+
+                  const streamPromise = session
+                    .streamQuery(
+                      fullSql,
+                      [],
+                      500,
+                      push,
+                      abortController.signal,
+                      { binaryPreviewBytes: Infinity }
+                    )
+                    .then(
+                      () => {
+                        done = true;
+                        wakeConsumer();
+                      },
+                      (err) => {
+                        streamErr = err instanceof Error ? err : new Error(String(err));
+                        done = true;
+                        wakeConsumer();
+                      }
+                    );
+
+                  async function* batchGenerator(): AsyncGenerator<CellValue[][]> {
+                    try {
+                      while (true) {
+                        while (queue.length > 0) {
+                          const next = queue.shift()!;
+                          wakeProducer();
+                          yield next;
+                        }
+                        if (streamErr) throw streamErr;
+                        if (done) return;
+                        await new Promise<void>((resolve) => {
+                          notifyConsumer = resolve;
+                        });
+                      }
+                    } finally {
+                      closedByConsumer = true;
+                      wakeProducer();
+                      if (!done) {
+                        abortController.abort();
+                      }
+                    }
+                  }
+
+                  const exportRes = await exportStreamToFile(
+                    target.fsPath,
+                    params.columns,
+                    batchGenerator(),
+                    params.options,
+                    driver.dialect
+                  );
+                  await streamPromise;
+                  if (streamErr) {
+                    throw streamErr;
+                  }
+                  return exportRes;
+                } finally {
+                  cancelSub.dispose();
                 }
-              );
-
-            async function* batchGenerator(): AsyncGenerator<CellValue[][]> {
-              while (true) {
-                while (queue.length > 0) {
-                  yield queue.shift()!;
-                }
-                if (streamErr) throw streamErr;
-                if (done) return;
-                await new Promise<void>((resolve) => {
-                  notify = resolve;
-                });
               }
-            }
-
-            const res = await exportStreamToFile(
-              target.fsPath,
-              params.columns,
-              batchGenerator(),
-              params.options,
-              driver.dialect
             );
-            await streamPromise;
             void vscode.window.showInformationMessage(
               `DataGrid: Exported ${res.rowCount} rows to ${path.basename(target.fsPath)}.`
             );
@@ -354,42 +457,5 @@ export class TableEditorPanel {
         table: { database: this.database, name: this.table },
       });
     });
-  }
-
-  private resolveStylesheetUri(webview: vscode.Webview): vscode.Uri | undefined {
-    const webviewDir = path.join(this.extensionUri.fsPath, 'dist', 'webview');
-    if (!existsSync(webviewDir)) {
-      return undefined;
-    }
-    const files = readdirSync(webviewDir);
-    const cssFile = files.find((f) => f === 'style.css') ?? files.find((f) => f.endsWith('.css'));
-    if (!cssFile) {
-      return undefined;
-    }
-    return webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', cssFile));
-  }
-
-  private buildHtml(webview: vscode.Webview): string {
-    const nonce = createNonce();
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'tableEditor.js')
-    );
-    const styleUri = this.resolveStylesheetUri(webview);
-    const styleTag = styleUri ? `<link rel="stylesheet" href="${styleUri.toString()}" />` : '';
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
-  <title>${this.database}.${this.table}</title>
-  ${styleTag}
-</head>
-<body class="dg-fullpage">
-  <div id="app"></div>
-  <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
   }
 }

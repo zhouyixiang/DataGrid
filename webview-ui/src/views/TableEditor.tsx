@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/models.js';
 import type { TableInitialData } from '../../../shared/protocol.js';
 import { DataGrid } from '../components/DataGrid.js';
-import { rpcCall } from '../lib/rpc.js';
+import { onRpcNotification, rpcCall } from '../lib/rpc.js';
 
 type EditorTab = 'data' | 'structure' | 'ddl';
 
@@ -70,6 +70,19 @@ export function TableEditor() {
   // Structure cross-highlighting
   const [highlightedIndex, setHighlightedIndex] = createSignal<string | null>(null);
 
+  // Native <dialog> unsaved-changes confirmation
+  let dirtyDialogRef: HTMLDialogElement | undefined;
+  let pendingDiscardAction: (() => void) | null = null;
+
+  const confirmIfDirty = (action: () => void) => {
+    if (pendingChangeCount() === 0) {
+      action();
+      return;
+    }
+    pendingDiscardAction = action;
+    dirtyDialogRef?.showModal();
+  };
+
   let tempCounter = 1;
 
   const loadPage = async (nextPageIndex: number, where: string, orderBy: string, limit: number) => {
@@ -109,7 +122,15 @@ export function TableEditor() {
       }
     };
     window.addEventListener('keydown', onKey);
-    onCleanup(() => window.removeEventListener('keydown', onKey));
+    const offStruct = onRpcNotification('table/structureChanged', (payload) => {
+      const data = payload as { details?: TableDetails; ddl?: string } | undefined;
+      if (data?.details) setDetails(data.details);
+      if (data?.ddl !== undefined) setDdl(data.ddl);
+    });
+    onCleanup(() => {
+      window.removeEventListener('keydown', onKey);
+      offStruct();
+    });
 
     try {
       const init = await rpcCall<TableInitialData>('table/getInitialData');
@@ -321,6 +342,10 @@ export function TableEditor() {
     await rpcCall('table/copyFormatted', { columns: cols, rows, options });
   };
 
+  const handleCopyText = async (text: string) => {
+    await rpcCall('table/copyText', { text });
+  };
+
   const handleExport = async (
     cols: QueryColumn[],
     rows: CellValue[][],
@@ -412,7 +437,7 @@ export function TableEditor() {
                 class="dg-filter-bar"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void loadPage(0, whereInput(), orderByInput(), pageSize());
+                  confirmIfDirty(() => void loadPage(0, whereInput(), orderByInput(), pageSize()));
                 }}
               >
                 <label for="tbl-where">WHERE</label>
@@ -440,9 +465,11 @@ export function TableEditor() {
                   class="dg-tool-btn"
                   disabled={busy()}
                   onClick={() => {
-                    setWhereInput('');
-                    setOrderByInput('');
-                    void loadPage(0, '', '', pageSize());
+                    confirmIfDirty(() => {
+                      setWhereInput('');
+                      setOrderByInput('');
+                      void loadPage(0, '', '', pageSize());
+                    });
                   }}
                 >
                   Clear
@@ -470,6 +497,7 @@ export function TableEditor() {
                   onRevertCell={revertSingleCell}
                   onActiveCellChange={(row, col) => setActiveCell({ row, col })}
                   onCopyFormatted={handleCopy}
+                  onCopyText={handleCopyText}
                   onExport={handleExport}
                   extraToolbar={() => (
                     <>
@@ -532,7 +560,11 @@ export function TableEditor() {
                           type="button"
                           class="dg-tool-btn"
                           disabled={busy() || pageIndex() === 0}
-                          onClick={() => void loadPage(0, appliedWhere(), appliedOrderBy(), pageSize())}
+                          onClick={() =>
+                            confirmIfDirty(
+                              () => void loadPage(0, appliedWhere(), appliedOrderBy(), pageSize())
+                            )
+                          }
                         >
                           «
                         </button>
@@ -541,7 +573,15 @@ export function TableEditor() {
                           class="dg-tool-btn"
                           disabled={busy() || pageIndex() === 0}
                           onClick={() =>
-                            void loadPage(pageIndex() - 1, appliedWhere(), appliedOrderBy(), pageSize())
+                            confirmIfDirty(
+                              () =>
+                                void loadPage(
+                                  pageIndex() - 1,
+                                  appliedWhere(),
+                                  appliedOrderBy(),
+                                  pageSize()
+                                )
+                            )
                           }
                         >
                           ‹
@@ -552,7 +592,15 @@ export function TableEditor() {
                           class="dg-tool-btn"
                           disabled={busy() || originalRows().length < pageSize()}
                           onClick={() =>
-                            void loadPage(pageIndex() + 1, appliedWhere(), appliedOrderBy(), pageSize())
+                            confirmIfDirty(
+                              () =>
+                                void loadPage(
+                                  pageIndex() + 1,
+                                  appliedWhere(),
+                                  appliedOrderBy(),
+                                  pageSize()
+                                )
+                            )
                           }
                         >
                           ›
@@ -562,7 +610,9 @@ export function TableEditor() {
                           value={String(pageSize())}
                           onChange={(e) => {
                             const next = Number.parseInt(e.currentTarget.value, 10) || 500;
-                            void loadPage(0, appliedWhere(), appliedOrderBy(), next);
+                            confirmIfDirty(
+                              () => void loadPage(0, appliedWhere(), appliedOrderBy(), next)
+                            );
                           }}
                         >
                           <option value="100">100</option>
@@ -574,7 +624,15 @@ export function TableEditor() {
                           class="dg-tool-btn"
                           disabled={busy()}
                           onClick={() =>
-                            void loadPage(pageIndex(), appliedWhere(), appliedOrderBy(), pageSize())
+                            confirmIfDirty(
+                              () =>
+                                void loadPage(
+                                  pageIndex(),
+                                  appliedWhere(),
+                                  appliedOrderBy(),
+                                  pageSize()
+                                )
+                            )
                           }
                         >
                           Refresh
@@ -873,6 +931,39 @@ export function TableEditor() {
                 </div>
               )}
             </Show>
+
+            {/* Native <dialog> Unsaved-Changes Confirmation */}
+            <dialog
+              ref={dirtyDialogRef}
+              class="dg-dialog"
+              aria-labelledby="dg-dirty-title"
+              onClose={() => {
+                const choice = dirtyDialogRef?.returnValue;
+                if (dirtyDialogRef) dirtyDialogRef.returnValue = '';
+                const action = pendingDiscardAction;
+                pendingDiscardAction = null;
+                if (choice === 'discard' && action) {
+                  action();
+                }
+              }}
+            >
+              <h1 id="dg-dirty-title">Discard unsaved changes?</h1>
+              <p class="dg-meta" style={{ margin: 0 }}>
+                You have {pendingChangeCount()} uncommitted change(s) on{' '}
+                <strong>
+                  {det().database}.{det().table}
+                </strong>
+                . Reloading will discard them.
+              </p>
+              <form method="dialog" class="dialog-footer">
+                <button type="submit" value="cancel" class="btn btn-secondary" autofocus>
+                  Cancel
+                </button>
+                <button type="submit" value="discard" class="btn btn-primary">
+                  Discard Changes
+                </button>
+              </form>
+            </dialog>
           </div>
         )}
       </Show>

@@ -1,6 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type {
   BrowseFileRequest,
@@ -14,10 +11,7 @@ import type { ConnectionTestResult } from '../../shared/models.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
 import type { DriverRegistry } from '../drivers/registry.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
-
-function createNonce(): string {
-  return randomBytes(16).toString('base64');
-}
+import { buildWebviewHtml } from './webviewHtml.js';
 
 export class ConnectionPanel {
   private readonly panel: vscode.WebviewPanel;
@@ -43,7 +37,10 @@ export class ConnectionPanel {
 
     this.rpc = new WebviewRpcHost(this.panel.webview);
     this.registerHandlers();
-    this.panel.webview.html = this.buildHtml(extensionUri, this.panel.webview);
+    this.panel.webview.html = buildWebviewHtml(this.panel.webview, extensionUri, {
+      entryScript: 'connection.js',
+      title,
+    });
 
     this.panel.onDidDispose(() => {
       this.rpc.dispose();
@@ -121,42 +118,5 @@ export class ConnectionPanel {
     this.rpc.handle<undefined, void>('connection/cancel', () => {
       this.panel.dispose();
     });
-  }
-
-  private resolveStylesheetUri(extensionUri: vscode.Uri, webview: vscode.Webview): vscode.Uri | undefined {
-    const webviewDir = path.join(extensionUri.fsPath, 'dist', 'webview');
-    if (!existsSync(webviewDir)) {
-      return undefined;
-    }
-    const files = readdirSync(webviewDir);
-    const cssFile = files.find((f) => f === 'style.css') ?? files.find((f) => f.endsWith('.css'));
-    if (!cssFile) {
-      return undefined;
-    }
-    return webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', 'webview', cssFile));
-  }
-
-  private buildHtml(extensionUri: vscode.Uri, webview: vscode.Webview): string {
-    const nonce = createNonce();
-    const scriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'connection.js')
-    );
-    const styleUri = this.resolveStylesheetUri(extensionUri, webview);
-    const styleTag = styleUri ? `<link rel="stylesheet" href="${styleUri.toString()}" />` : '';
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;" />
-  <title>DataGrid Connection</title>
-  ${styleTag}
-</head>
-<body>
-  <div id="app"></div>
-  <script type="module" nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
   }
 }

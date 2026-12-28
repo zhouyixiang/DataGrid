@@ -137,11 +137,24 @@ export class ConnectionManager {
   }
 
   isConnected(id: string): boolean {
-    return this.activeConnections.has(id);
+    const active = this.activeConnections.get(id);
+    if (!active) {
+      return false;
+    }
+    const sessionAlive = active.session.isAlive ? active.session.isAlive() : true;
+    const tunnelAlive = active.tunnel?.isAlive ? active.tunnel.isAlive() : true;
+    return sessionAlive && tunnelAlive;
   }
 
   getSession(id: string): IDbSession | undefined {
-    return this.activeConnections.get(id)?.session;
+    const active = this.activeConnections.get(id);
+    if (!active) {
+      return undefined;
+    }
+    if (active.session.isAlive && !active.session.isAlive()) {
+      return undefined;
+    }
+    return active.session;
   }
 
   async getSecrets(id: string): Promise<ConnectionSecrets> {
@@ -251,9 +264,15 @@ export class ConnectionManager {
   async connect(id: string): Promise<IDbSession> {
     const existing = this.activeConnections.get(id);
     if (existing) {
-      this.activeConnectionId = id;
-      this.emitChange();
-      return existing.session;
+      const sessionAlive = existing.session.isAlive ? existing.session.isAlive() : true;
+      const tunnelAlive = existing.tunnel?.isAlive ? existing.tunnel.isAlive() : true;
+      if (sessionAlive && tunnelAlive) {
+        this.activeConnectionId = id;
+        this.emitChange();
+        return existing.session;
+      }
+      // Clean up dead/dropped session or tunnel and reconnect transparently
+      await this.disconnect(id);
     }
 
     const config = this.getConnection(id);
@@ -266,13 +285,27 @@ export class ConnectionManager {
     let tunnel: ActiveSshTunnel | undefined;
     let endpointOverride: ConnectEndpointOverride | undefined;
     try {
+      const handleUnexpectedDrop = () => {
+        const current = this.activeConnections.get(id);
+        if (!current) {
+          return;
+        }
+        this.activeConnections.delete(id);
+        void current.session.close().catch(() => undefined);
+        if (current.tunnel) {
+          void current.tunnel.close().catch(() => undefined);
+        }
+        this.emitChange();
+      };
+
       if (config.ssh.enabled) {
         tunnel = await this.tunnelFactory(
           config.ssh,
           secrets,
           config.host,
           config.port,
-          config.connectTimeoutMs
+          config.connectTimeoutMs,
+          handleUnexpectedDrop
         );
         endpointOverride = { host: tunnel.localHost, port: tunnel.localPort };
       }
@@ -281,6 +314,12 @@ export class ConnectionManager {
         { config, secrets },
         endpointOverride
       );
+      session.onDidClose?.(() => {
+        const current = this.activeConnections.get(id);
+        if (current && current.session === session) {
+          handleUnexpectedDrop();
+        }
+      });
 
       this.activeConnections.set(id, { config, session, tunnel });
       this.activeConnectionId = id;
@@ -289,6 +328,59 @@ export class ConnectionManager {
     } catch (err) {
       if (tunnel) {
         await tunnel.close().catch(() => undefined);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Opens a dedicated, non-cached database session (reusing an active SSH tunnel
+   * if one exists, otherwise opening a temporary tunnel). Useful for concurrent
+   * operations like copying a table between two databases on the same connection.
+   */
+  async openDedicatedSession(
+    id: string
+  ): Promise<{ session: IDbSession; dispose(): Promise<void> }> {
+    const config = this.getConnection(id);
+    if (!config) {
+      throw new Error(`Connection not found: "${id}"`);
+    }
+    const secrets = await this.getSecrets(id);
+    const driver = this.registry.get(config.driver);
+
+    let tempTunnel: ActiveSshTunnel | undefined;
+    let endpointOverride: ConnectEndpointOverride | undefined;
+
+    if (config.ssh.enabled) {
+      const existingTunnel = this.activeConnections.get(id)?.tunnel;
+      if (existingTunnel && (!existingTunnel.isAlive || existingTunnel.isAlive())) {
+        endpointOverride = { host: existingTunnel.localHost, port: existingTunnel.localPort };
+      } else {
+        tempTunnel = await this.tunnelFactory(
+          config.ssh,
+          secrets,
+          config.host,
+          config.port,
+          config.connectTimeoutMs
+        );
+        endpointOverride = { host: tempTunnel.localHost, port: tempTunnel.localPort };
+      }
+    }
+
+    try {
+      const session = await driver.connect({ config, secrets }, endpointOverride);
+      return {
+        session,
+        async dispose(): Promise<void> {
+          await session.close().catch(() => undefined);
+          if (tempTunnel) {
+            await tempTunnel.close().catch(() => undefined);
+          }
+        },
+      };
+    } catch (err) {
+      if (tempTunnel) {
+        await tempTunnel.close().catch(() => undefined);
       }
       throw err;
     }

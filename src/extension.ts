@@ -12,6 +12,7 @@ import { QueryHistoryStore } from './core/queryHistory.js';
 import { createDefaultDriverRegistry } from './drivers/registry.js';
 import { SqlCompletionProvider } from './language/completionProvider.js';
 import { SqlConsoleCodeLensProvider } from './language/consoleCodeLensProvider.js';
+import { formatMySql } from './language/sqlFormatter.js';
 import { SqlHoverProvider } from './language/hoverProvider.js';
 import { ConnectionPanel } from './ui/connectionPanel.js';
 import { QueryConsolesProvider, type ConsoleTreeNode } from './ui/consolesProvider.js';
@@ -125,7 +126,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const metadataCache = new MetadataCache(connectionManager);
   const consolesRootDir = path.join(context.globalStorageUri.fsPath, 'consoles');
   const consoleManager = new ConsoleManager(connectionManager, consolesRootDir, context.globalState);
-  const executionEngine = new ExecutionEngine(connectionManager, historyStore);
+  const executionEngine = new ExecutionEngine(
+    connectionManager,
+    historyStore,
+    metadataCache,
+    registry
+  );
 
   const explorerProvider = new DatabaseExplorerProvider(connectionManager);
   const consolesProvider = new QueryConsolesProvider(connectionManager, consoleManager);
@@ -179,6 +185,35 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.languages.registerHoverProvider({ language: 'sql' }, hoverProvider),
     vscode.languages.registerCodeLensProvider({ language: 'sql' }, codeLensProvider),
+    vscode.languages.registerDocumentFormattingEditProvider(
+      { language: 'sql' },
+      {
+        provideDocumentFormattingEdits(document, options) {
+          const full = new vscode.Range(
+            document.positionAt(0),
+            document.positionAt(document.getText().length)
+          );
+          const formatted = formatMySql(document.getText(), {
+            indentSize: options.insertSpaces ? options.tabSize : 2,
+          });
+          return formatted === document.getText()
+            ? []
+            : [vscode.TextEdit.replace(full, formatted)];
+        },
+      }
+    ),
+    vscode.languages.registerDocumentRangeFormattingEditProvider(
+      { language: 'sql' },
+      {
+        provideDocumentRangeFormattingEdits(document, range, options) {
+          const text = document.getText(range);
+          const formatted = formatMySql(text, {
+            indentSize: options.insertSpaces ? options.tabSize : 2,
+          });
+          return formatted === text ? [] : [vscode.TextEdit.replace(range, formatted)];
+        },
+      }
+    ),
     vscode.window.registerWebviewViewProvider('datagrid.resultsView', resultsView, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -923,6 +958,61 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
+    vscode.commands.registerCommand('datagrid.filterDatabases', async (node?: ExplorerNode) => {
+      if (node?.kind !== 'connection') {
+        return;
+      }
+      const conn = connectionManager.getConnection(node.connection.id);
+      if (!conn) return;
+      try {
+        const session = await connectionManager.connect(conn.id);
+        const allDbs = await session.listDatabases();
+        const existingSet =
+          conn.visibleDatabases && conn.visibleDatabases.length > 0
+            ? new Set(conn.visibleDatabases)
+            : undefined;
+        const picked = await vscode.window.showQuickPick(
+          allDbs.map((db) => ({
+            label: db.name,
+            description: db.isSystem ? 'system' : undefined,
+            picked: existingSet
+              ? existingSet.has(db.name)
+              : !(conn.hideSystemDatabases && db.isSystem),
+          })),
+          {
+            canPickMany: true,
+            placeHolder: 'Select databases to show in Explorer (select all to clear filter)',
+          }
+        );
+        if (!picked) return;
+        const visibleDatabases =
+          picked.length === 0 || picked.length === allDbs.length
+            ? undefined
+            : picked.map((p) => p.label);
+        await connectionManager.saveConnection({ ...conn, visibleDatabases });
+        explorerProvider.refresh(node);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`DataGrid: Failed to filter databases — ${msg}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('datagrid.formatSql', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const doc = editor.document;
+      const hasSel = !editor.selection.isEmpty;
+      const range = hasSel
+        ? new vscode.Range(editor.selection.start, editor.selection.end)
+        : new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+      const original = doc.getText(range);
+      const formatted = formatMySql(original, { indentSize: 2 });
+      if (formatted === original) return;
+      await editor.edit((builder) => {
+        builder.replace(range, formatted);
+      });
+    }),
+
     vscode.commands.registerCommand('datagrid.explainStatement', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) return;
@@ -939,7 +1029,33 @@ export function activate(context: vscode.ExtensionContext): void {
           )?.sql;
       if (!sql) return;
       await resultsView.reveal();
-      await executionEngine.executeStatements(binding, [`EXPLAIN ${sql}`]);
+      await executionEngine.executeExplain(binding, sql, false);
+    }),
+
+    vscode.commands.registerCommand('datagrid.explainAnalyzeStatement', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const binding = consoleManager.resolveBinding(editor.document.uri.toString());
+      if (!binding) return;
+      const conn = connectionManager.getConnection(binding.connectionId);
+      if (!conn) return;
+      const dialect = registry.get(conn.driver).dialect;
+      const sql = !editor.selection.isEmpty
+        ? editor.document.getText(editor.selection).trim()
+        : findStatementAtOffset(
+            dialect,
+            editor.document.getText(),
+            editor.document.offsetAt(editor.selection.active)
+          )?.sql;
+      if (!sql) return;
+      if (conn.readOnly && isMutatingStatement(sql)) {
+        void vscode.window.showErrorMessage(
+          `DataGrid: Connection "${conn.name}" is Read-Only. EXPLAIN ANALYZE on mutating statements is blocked.`
+        );
+        return;
+      }
+      await resultsView.reveal();
+      await executionEngine.executeExplain(binding, sql, true);
     }),
 
     vscode.commands.registerCommand('datagrid.cancelQuery', async () => {

@@ -87,6 +87,24 @@ export class ConnectionPanel {
       }
     );
 
+    this.rpc.handle<ConnectionTestRequest, { databases: unknown[]; error?: string }>(
+      'connection/listDatabases',
+      async (params) => {
+        try {
+          const databases = await this.connectionManager.listDatabasesForDraft(
+            params.connection,
+            params.secretUpdates
+          );
+          return { databases };
+        } catch (err) {
+          return {
+            databases: [],
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+    );
+
     this.rpc.handle<ConnectionSaveRequest, ConnectionSaveResult>(
       'connection/save',
       async (params) => {

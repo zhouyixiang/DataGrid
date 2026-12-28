@@ -3,6 +3,7 @@ import type {
   ConnectionSecrets,
   ConnectionSecretUpdates,
   ConnectionTestResult,
+  DatabaseNode,
   SavedSecretFlags,
 } from '../../shared/models.js';
 import type { DriverRegistry } from '../drivers/registry.js';
@@ -63,6 +64,11 @@ export function stripSecretsFromConfig(config: ConnectionConfig): ConnectionConf
     connectTimeoutMs: config.connectTimeoutMs || 10000,
     charset: config.charset || undefined,
     timezone: config.timezone || undefined,
+    hideSystemDatabases: Boolean(config.hideSystemDatabases),
+    visibleDatabases:
+      Array.isArray(config.visibleDatabases) && config.visibleDatabases.length > 0
+        ? Array.from(new Set(config.visibleDatabases.map((d) => d.trim()).filter(Boolean)))
+        : undefined,
   };
 }
 
@@ -258,6 +264,46 @@ export class ConnectionManager {
       if (tunnel) {
         await tunnel.close().catch(() => undefined);
       }
+    }
+  }
+
+  async listDatabasesForDraft(
+    draft: ConnectionConfig,
+    secretUpdates: ConnectionSecretUpdates = {}
+  ): Promise<DatabaseNode[]> {
+    const sanitized = stripSecretsFromConfig(draft);
+    const hasSecretUpdate =
+      secretUpdates.password !== undefined ||
+      secretUpdates.sshPassword !== undefined ||
+      secretUpdates.sshPassphrase !== undefined;
+    const existingSession = !hasSecretUpdate ? this.getSession(sanitized.id) : undefined;
+    if (existingSession) {
+      return existingSession.listDatabases();
+    }
+
+    const existingSecrets = sanitized.id ? await this.getSecrets(sanitized.id) : {};
+    const secrets = mergeSecrets(existingSecrets, secretUpdates);
+    const driver = this.registry.get(sanitized.driver);
+
+    let tunnel: ActiveSshTunnel | undefined;
+    let session: IDbSession | undefined;
+    try {
+      let endpointOverride: ConnectEndpointOverride | undefined;
+      if (sanitized.ssh.enabled) {
+        tunnel = await this.tunnelFactory(
+          sanitized.ssh,
+          secrets,
+          sanitized.host,
+          sanitized.port,
+          sanitized.connectTimeoutMs
+        );
+        endpointOverride = { host: tunnel.localHost, port: tunnel.localPort };
+      }
+      session = await driver.connect({ config: sanitized, secrets }, endpointOverride);
+      return await session.listDatabases();
+    } finally {
+      await session?.close().catch(() => undefined);
+      await tunnel?.close().catch(() => undefined);
     }
   }
 

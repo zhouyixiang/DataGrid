@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type {
   ColumnInfo,
   ConnectionConfig,
+  DatabaseNode,
   DbObjectRef,
   ForeignKeyInfo,
   IndexInfo,
@@ -11,6 +12,28 @@ import type {
   ViewNode,
 } from '../../shared/models.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
+
+export function filterVisibleDatabases(
+  databases: DatabaseNode[],
+  config: ConnectionConfig | undefined
+): DatabaseNode[] {
+  if (!config) {
+    return databases;
+  }
+  const hasAllowList =
+    Array.isArray(config.visibleDatabases) && config.visibleDatabases.length > 0;
+  const allowSet = hasAllowList ? new Set(config.visibleDatabases) : undefined;
+
+  return databases.filter((db) => {
+    if (allowSet) {
+      return allowSet.has(db.name);
+    }
+    if (config.hideSystemDatabases && db.isSystem) {
+      return false;
+    }
+    return true;
+  });
+}
 
 export type ExplorerFolderKind =
   | 'tables'
@@ -372,7 +395,11 @@ export class DatabaseExplorerProvider implements vscode.TreeDataProvider<Explore
             );
           }
           const databases = await session.listDatabases();
-          return databases.map((db) => ({
+          const filtered = filterVisibleDatabases(
+            databases,
+            this.connectionManager.getConnection(id) ?? element.connection
+          );
+          return filtered.map((db) => ({
             kind: 'database',
             connectionId: id,
             database: db.name,

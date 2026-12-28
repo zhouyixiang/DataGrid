@@ -15,18 +15,24 @@ import type {
   ExportFormat,
   ExportOptions,
   ExportScope,
+  ForeignKeyInfo,
   QueryColumn,
 } from '../../../shared/models.js';
 
 export interface DataGridProps {
   columns: QueryColumn[];
   columnDetails?: ColumnInfo[];
+  foreignKeys?: ForeignKeyInfo[];
   rows: CellValue[][];
   rowOffset?: number;
   pageKey?: number | string;
   defaultTableName?: string;
   allowFullExport?: boolean;
   editable?: boolean;
+  serverSortColumn?: string;
+  serverSortDirection?: 'asc' | 'desc';
+  onServerSort?: (columnName: string, direction: 'asc' | 'desc' | null) => void;
+  onNavigateForeignKey?: (fk: ForeignKeyInfo, value: CellValue) => void;
   isRowInserted?: (rowIndex: number) => boolean;
   isRowDeleted?: (rowIndex: number) => boolean;
   isCellEdited?: (rowIndex: number, colIndex: number) => boolean;
@@ -163,16 +169,31 @@ function defaultOptions(format: ExportFormat, tableName: string): ExportOptions 
 
 export function DataGrid(props: DataGridProps) {
   let scrollRef: HTMLDivElement | undefined;
+  let findInputRef: HTMLInputElement | undefined;
   let skipCommitOnBlur = false;
 
   const [rotated, setRotated] = createSignal(false);
   const [sortCol, setSortCol] = createSignal<number | null>(null);
   const [sortDir, setSortDir] = createSignal<'ascending' | 'descending'>('ascending');
+  const [sortMode, setSortMode] = createSignal<'server' | 'page'>('server');
   const [colWidths, setColWidths] = createSignal<Record<number, number>>({});
   const [activeCell, setActiveCell] = createSignal<{ row: number; col: number } | null>(null);
   const [selectedRows, setSelectedRows] = createSignal<Set<number>>(new Set());
+  const [rangeAnchor, setRangeAnchor] = createSignal<{ vRow: number; vCol: number } | null>(null);
+  const [rangeExtent, setRangeExtent] = createSignal<{ vRow: number; vCol: number } | null>(null);
   const [editingCell, setEditingCell] = createSignal<{ row: number; col: number } | null>(null);
   const [editingText, setEditingText] = createSignal('');
+
+  // Column Chooser state
+  const [hiddenCols, setHiddenCols] = createSignal<Set<string>>(new Set());
+  const [colChooserOpen, setColChooserOpen] = createSignal(false);
+  const [colChooserFilter, setColChooserFilter] = createSignal('');
+
+  // Quick Find state
+  const [findOpen, setFindOpen] = createSignal(false);
+  const [findQuery, setFindQuery] = createSignal('');
+  const [filterByFind, setFilterByFind] = createSignal(false);
+  const [findMatchIdx, setFindMatchIdx] = createSignal(0);
 
   // Value editor / inspector state
   const [inspectorOpen, setInspectorOpen] = createSignal(false);
@@ -217,6 +238,17 @@ export function DataGrid(props: DataGridProps) {
   const [exportBom, setExportBom] = createSignal(true);
   const [exportBusy, setExportBusy] = createSignal(false);
 
+  const visibleColIndices = createMemo(() => {
+    const hidden = hiddenCols();
+    const out: number[] = [];
+    for (let i = 0; i < props.columns.length; i++) {
+      if (!hidden.has(props.columns[i].name)) {
+        out.push(i);
+      }
+    }
+    return out.length > 0 ? out : props.columns.map((_, i) => i);
+  });
+
   const headerDetailForCol = (colIdx: number): ColumnInfo | undefined => {
     const col = props.columns[colIdx];
     if (!col || !props.columnDetails) return undefined;
@@ -233,12 +265,29 @@ export function DataGrid(props: DataGridProps) {
     return Math.min(Math.max((nameLen + typeLen * 0.75) * 8 + 42, 120), 280);
   };
 
-  // Ordered row indices (client-side 3-state sort: ASC -> DESC -> unsorted)
+  // Ordered (and optionally Quick-Find filtered) row indices
   const orderedIndices = createMemo(() => {
-    const count = props.rows.length;
-    const indices = Array.from({ length: count }, (_, i) => i);
+    const q = filterByFind() ? findQuery().trim().toLowerCase() : '';
+    const visCols = visibleColIndices();
+    const indices: number[] = [];
+    for (let i = 0; i < props.rows.length; i++) {
+      if (!q) {
+        indices.push(i);
+      } else {
+        const row = props.rows[i];
+        let matched = false;
+        for (const cIdx of visCols) {
+          if (cellDisplayText(row?.[cIdx]).toLowerCase().includes(q)) {
+            matched = true;
+            break;
+          }
+        }
+        if (matched) indices.push(i);
+      }
+    }
+
     const sCol = sortCol();
-    if (sCol === null) {
+    if (sCol === null || (props.onServerSort && sortMode() === 'server')) {
       return indices;
     }
     const factor = sortDir() === 'ascending' ? 1 : -1;
@@ -268,10 +317,23 @@ export function DataGrid(props: DataGridProps) {
   });
 
   const handleSort = (colIdx: number) => {
+    const colName = props.columns[colIdx]?.name;
+    if (props.onServerSort && sortMode() === 'server' && colName) {
+      if (props.serverSortColumn === colName) {
+        if (props.serverSortDirection === 'asc') {
+          props.onServerSort(colName, 'desc');
+        } else {
+          props.onServerSort(colName, null);
+        }
+      } else {
+        props.onServerSort(colName, 'asc');
+      }
+      return;
+    }
     if (sortCol() === colIdx) {
       if (sortDir() === 'ascending') {
         setSortDir('descending');
-        setStatusNotice(`Sorted by ${props.columns[colIdx]?.name ?? ''}, descending`);
+        setStatusNotice(`Sorted by ${colName ?? ''}, descending`);
       } else {
         setSortCol(null);
         setStatusNotice('Sort cleared');
@@ -279,13 +341,13 @@ export function DataGrid(props: DataGridProps) {
     } else {
       setSortCol(colIdx);
       setSortDir('ascending');
-      setStatusNotice(`Sorted by ${props.columns[colIdx]?.name ?? ''}, ascending`);
+      setStatusNotice(`Sorted by ${colName ?? ''}, ascending`);
     }
   };
 
   const rowVirtualizer = createVirtualizer({
     get count() {
-      return rotated() ? props.columns.length : orderedIndices().length;
+      return rotated() ? visibleColIndices().length : orderedIndices().length;
     },
     getScrollElement: () => scrollRef ?? null,
     estimateSize: () => ROW_HEIGHT,
@@ -295,36 +357,188 @@ export function DataGrid(props: DataGridProps) {
   const colVirtualizer = createVirtualizer({
     horizontal: true,
     get count() {
-      return rotated() ? orderedIndices().length : props.columns.length;
+      return rotated() ? orderedIndices().length : visibleColIndices().length;
     },
     getScrollElement: () => scrollRef ?? null,
-    estimateSize: (index) => (rotated() ? ROTATED_COL_WIDTH : getColWidth(index)),
+    estimateSize: (index) => {
+      if (rotated()) return ROTATED_COL_WIDTH;
+      const origCol = visibleColIndices()[index] ?? index;
+      return getColWidth(origCol);
+    },
     overscan: 6,
   });
 
-  // Re-measure when rows/columns change (e.g. page switch or refresh)
+  // Re-measure when rows/columns/visibility change
   createEffect(() => {
     void props.rows.length;
     void props.columns.length;
+    void visibleColIndices().length;
+    void orderedIndices().length;
     rowVirtualizer.measure();
     colVirtualizer.measure();
   });
 
-  // Reset scroll & stale editing state on page switch
+  // Reset scroll & stale editing/range state on page switch
   createEffect(() => {
     const _key = props.pageKey;
     if (_key !== undefined) {
       setEditingCell(null);
       setContextMenu(null);
+      setRangeAnchor(null);
+      setRangeExtent(null);
       if (scrollRef) {
         scrollRef.scrollTop = 0;
       }
     }
   });
 
-  // Global ESC & click-away listener for menus/modals
+  // Quick Find matches
+  const findMatches = createMemo(() => {
+    const q = findQuery().trim().toLowerCase();
+    if (!q) return [] as Array<{ row: number; col: number; vRow: number; vCol: number }>;
+    const rowOrder = orderedIndices();
+    const visCols = visibleColIndices();
+    const matches: Array<{ row: number; col: number; vRow: number; vCol: number }> = [];
+    for (let r = 0; r < rowOrder.length && matches.length < 5000; r++) {
+      const origRow = rowOrder[r];
+      const rowData = props.rows[origRow];
+      if (!rowData) continue;
+      for (let c = 0; c < visCols.length && matches.length < 5000; c++) {
+        const origCol = visCols[c];
+        if (cellDisplayText(rowData[origCol]).toLowerCase().includes(q)) {
+          matches.push({ row: origRow, col: origCol, vRow: r, vCol: c });
+        }
+      }
+    }
+    return matches;
+  });
+
+  const findMatchKeySet = createMemo(() => {
+    const s = new Set<string>();
+    for (const m of findMatches()) {
+      s.add(`${m.row}:${m.col}`);
+    }
+    return s;
+  });
+
+  const currentFindMatch = createMemo(() => {
+    const list = findMatches();
+    if (list.length === 0) return null;
+    const idx = ((findMatchIdx() % list.length) + list.length) % list.length;
+    return list[idx];
+  });
+
+  const jumpToFindMatch = (delta: number) => {
+    const list = findMatches();
+    if (list.length === 0) return;
+    const nextIdx = (((findMatchIdx() + delta) % list.length) + list.length) % list.length;
+    setFindMatchIdx(nextIdx);
+    const m = list[nextIdx];
+    setActiveCell({ row: m.row, col: m.col });
+    if (rotated()) {
+      rowVirtualizer.scrollToIndex(m.vCol, { align: 'center' });
+      colVirtualizer.scrollToIndex(m.vRow, { align: 'center' });
+    } else {
+      rowVirtualizer.scrollToIndex(m.vRow, { align: 'center' });
+      colVirtualizer.scrollToIndex(m.vCol, { align: 'center' });
+    }
+  };
+
+  // Rectangular selection bounds (in visual coordinates)
+  const selectionRect = createMemo(() => {
+    const a = rangeAnchor();
+    const b = rangeExtent();
+    if (!a || !b) return null;
+    return {
+      r0: Math.min(a.vRow, b.vRow),
+      r1: Math.max(a.vRow, b.vRow),
+      c0: Math.min(a.vCol, b.vCol),
+      c1: Math.max(a.vCol, b.vCol),
+    };
+  });
+
+  const isVisualCellInRange = (vRow: number, vCol: number): boolean => {
+    const rect = selectionRect();
+    if (!rect) return false;
+    return vRow >= rect.r0 && vRow <= rect.r1 && vCol >= rect.c0 && vCol <= rect.c1;
+  };
+
+  // Live status-bar aggregations for rectangular multi-cell selections
+  const selectionStats = createMemo(() => {
+    const rect = selectionRect();
+    if (!rect) return null;
+    const totalCells = (rect.r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1);
+    if (totalCells <= 1) return null;
+
+    const rowOrder = orderedIndices();
+    const visCols = visibleColIndices();
+    const limit = Math.min(totalCells, 50_000);
+    const distinct = new Set<string>();
+    let cells = 0;
+    let nulls = 0;
+    let numericCount = 0;
+    let sum = 0;
+    let minNum = Infinity;
+    let maxNum = -Infinity;
+
+    for (let r: number = rect.r0; r <= rect.r1 && cells < limit; r++) {
+      for (let c: number = rect.c0; c <= rect.c1 && cells < limit; c++) {
+        const origRow = rotated() ? rowOrder[c] : rowOrder[r];
+        const origCol = rotated() ? visCols[r] : visCols[c];
+        const cell = props.rows[origRow]?.[origCol];
+        cells++;
+        if (!cell || cell.kind === 'null') {
+          nulls++;
+          continue;
+        }
+        if (distinct.size < 10_000) {
+          distinct.add(cell.kind === 'binary' ? cell.previewHex : cell.value);
+        }
+        if (
+          cell.kind === 'number' ||
+          cell.kind === 'bigint' ||
+          cell.kind === 'decimal'
+        ) {
+          const n = Number(cell.value);
+          if (Number.isFinite(n)) {
+            numericCount++;
+            sum += n;
+            if (n < minNum) minNum = n;
+            if (n > maxNum) maxNum = n;
+          }
+        }
+      }
+    }
+
+    const fmt = (n: number) =>
+      Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+    return {
+      cells,
+      nonNull: cells - nulls,
+      nulls,
+      distinct: distinct.size,
+      hasNumeric: numericCount > 0,
+      sum: numericCount > 0 ? fmt(sum) : undefined,
+      avg: numericCount > 0 ? fmt(sum / numericCount) : undefined,
+      min: numericCount > 0 ? fmt(minNum) : undefined,
+      max: numericCount > 0 ? fmt(maxNum) : undefined,
+      truncated: totalCells > limit,
+    };
+  });
+
+  // Global ESC, Ctrl+F & click-away listener for menus/modals
   onMount(() => {
     const onWinKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindOpen(true);
+        queueMicrotask(() => {
+          findInputRef?.focus();
+          findInputRef?.select();
+        });
+        return;
+      }
       if (e.key !== 'Escape') return;
       if (editingCell()) return; // handled by inline input
       if (contextMenu()) {
@@ -336,8 +550,15 @@ export function DataGrid(props: DataGridProps) {
       } else if (exportOpen()) {
         setExportOpen(false);
         e.preventDefault();
+      } else if (colChooserOpen()) {
+        setColChooserOpen(false);
+        e.preventDefault();
       } else if (inspectorExpanded()) {
         setInspectorExpanded(false);
+        e.preventDefault();
+      } else if (findOpen()) {
+        setFindOpen(false);
+        setFilterByFind(false);
         e.preventDefault();
       } else if (hoveredHeader()) {
         setHoveredHeader(null);
@@ -553,6 +774,24 @@ export function DataGrid(props: DataGridProps) {
       return;
     }
     const chosen = fmt ?? copyFormat();
+    const rect = selectionRect();
+    const isMultiCellRange =
+      rect !== null && (rect.r1 > rect.r0 || rect.c1 > rect.c0);
+    if (isMultiCellRange && rect && !rotated()) {
+      const rowOrder = orderedIndices();
+      const visCols = visibleColIndices();
+      const slicedCols = visCols.slice(rect.c0, rect.c1 + 1).map((ci) => props.columns[ci]);
+      const slicedRows = rowOrder.slice(rect.r0, rect.r1 + 1).map((ri) =>
+        visCols.slice(rect.c0, rect.c1 + 1).map((ci) => props.rows[ri]?.[ci] ?? { kind: 'null' })
+      );
+      const opts = defaultOptions(chosen, props.defaultTableName ?? 'results');
+      await props.onCopyFormatted(slicedCols, slicedRows, opts);
+      setStatusNotice(
+        `Copied ${slicedRows.length}×${slicedCols.length} range as ${chosen.toUpperCase()}.`
+      );
+      setTimeout(() => setStatusNotice(''), 2500);
+      return;
+    }
     const rows = getSelectedRowsData();
     const opts = defaultOptions(chosen, props.defaultTableName ?? 'results');
     await props.onCopyFormatted(props.columns, rows, opts);
@@ -641,31 +880,51 @@ export function DataGrid(props: DataGridProps) {
     }
 
     const rowOrder = orderedIndices();
-    const numRows = rotated() ? props.columns.length : rowOrder.length;
-    const numCols = rotated() ? rowOrder.length : props.columns.length;
+    const visCols = visibleColIndices();
+    const numRows = rotated() ? visCols.length : rowOrder.length;
+    const numCols = rotated() ? rowOrder.length : visCols.length;
     if (numRows === 0 || numCols === 0) {
       return;
     }
 
     const act = activeCell();
     const getVisualPos = () => {
+      if (rangeExtent()) {
+        return {
+          vRow: Math.max(0, Math.min(rangeExtent()!.vRow, numRows - 1)),
+          vCol: Math.max(0, Math.min(rangeExtent()!.vCol, numCols - 1)),
+        };
+      }
       if (!act) {
         return { vRow: 0, vCol: 0 };
       }
       if (rotated()) {
         const vCol = Math.max(0, rowOrder.indexOf(act.row));
-        return { vRow: Math.max(0, Math.min(act.col, numRows - 1)), vCol };
+        const vRow = Math.max(0, visCols.indexOf(act.col));
+        return { vRow, vCol };
       }
       const vRow = Math.max(0, rowOrder.indexOf(act.row));
-      return { vRow, vCol: Math.max(0, Math.min(act.col, numCols - 1)) };
+      const vCol = Math.max(0, visCols.indexOf(act.col));
+      return { vRow, vCol };
     };
 
-    const moveToVisual = (vRow: number, vCol: number) => {
+    const moveToVisual = (vRow: number, vCol: number, extendRange = false) => {
       const r = Math.max(0, Math.min(vRow, numRows - 1));
       const c = Math.max(0, Math.min(vCol, numCols - 1));
       const origRow = rotated() ? (rowOrder[c] ?? c) : (rowOrder[r] ?? r);
-      const origCol = rotated() ? r : c;
-      selectCell(origRow, origCol);
+      const origCol = rotated() ? (visCols[r] ?? r) : (visCols[c] ?? c);
+      if (extendRange) {
+        if (!rangeAnchor()) {
+          setRangeAnchor(getVisualPos());
+        }
+        setRangeExtent({ vRow: r, vCol: c });
+        setActiveCell({ row: origRow, col: origCol });
+        props.onActiveCellChange?.(origRow, origCol);
+      } else {
+        setRangeAnchor({ vRow: r, vCol: c });
+        setRangeExtent({ vRow: r, vCol: c });
+        selectCell(origRow, origCol);
+      }
       rowVirtualizer.scrollToIndex(r, { align: 'auto' });
       colVirtualizer.scrollToIndex(c, { align: 'auto' });
     };
@@ -674,16 +933,16 @@ export function DataGrid(props: DataGridProps) {
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      moveToVisual(act ? vRow + 1 : 0, act ? vCol : 0);
+      moveToVisual(act ? vRow + 1 : 0, act ? vCol : 0, e.shiftKey);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      moveToVisual(act ? vRow - 1 : 0, act ? vCol : 0);
+      moveToVisual(act ? vRow - 1 : 0, act ? vCol : 0, e.shiftKey);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      moveToVisual(act ? vRow : 0, act ? vCol + 1 : 0);
+      moveToVisual(act ? vRow : 0, act ? vCol + 1 : 0, e.shiftKey);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      moveToVisual(act ? vRow : 0, act ? vCol - 1 : 0);
+      moveToVisual(act ? vRow : 0, act ? vCol - 1 : 0, e.shiftKey);
     } else if (e.key === 'Tab' && act && target === scrollRef) {
       e.preventDefault();
       if (e.shiftKey) {
@@ -695,10 +954,10 @@ export function DataGrid(props: DataGridProps) {
       }
     } else if (e.key === 'Home') {
       e.preventDefault();
-      moveToVisual(e.ctrlKey || e.metaKey ? 0 : vRow, 0);
+      moveToVisual(e.ctrlKey || e.metaKey ? 0 : vRow, 0, e.shiftKey);
     } else if (e.key === 'End') {
       e.preventDefault();
-      moveToVisual(e.ctrlKey || e.metaKey ? numRows - 1 : vRow, numCols - 1);
+      moveToVisual(e.ctrlKey || e.metaKey ? numRows - 1 : vRow, numCols - 1, e.shiftKey);
     } else if ((e.key === 'Enter' || e.key === 'F2') && act && target === scrollRef) {
       e.preventDefault();
       beginEdit(act.row, act.col);
@@ -877,6 +1136,43 @@ export function DataGrid(props: DataGridProps) {
           >
             Value Editor
           </button>
+          <button
+            type="button"
+            class={`dg-tool-btn ${findOpen() ? 'active' : ''}`}
+            onClick={() => {
+              const next = !findOpen();
+              setFindOpen(next);
+              if (next) {
+                queueMicrotask(() => {
+                  findInputRef?.focus();
+                  findInputRef?.select();
+                });
+              } else {
+                setFilterByFind(false);
+              }
+            }}
+            title="Quick Find in Grid (Ctrl+F)"
+          >
+            Find
+          </button>
+          <button
+            type="button"
+            class={`dg-tool-btn ${colChooserOpen() ? 'active' : ''}`}
+            onClick={() => setColChooserOpen((prev) => !prev)}
+            title="Show, hide, or jump to columns"
+          >
+            Columns ({visibleColIndices().length}/{props.columns.length})
+          </button>
+          <Show when={props.onServerSort}>
+            <button
+              type="button"
+              class={`dg-tool-btn ${sortMode() === 'server' ? 'active' : ''}`}
+              onClick={() => setSortMode((prev) => (prev === 'server' ? 'page' : 'server'))}
+              title="Toggle between Server-Side ORDER BY and local Page sorting"
+            >
+              Sort: {sortMode() === 'server' ? 'Server' : 'Page'}
+            </button>
+          </Show>
         </div>
 
         <Show when={props.onCopyFormatted}>
@@ -917,9 +1213,80 @@ export function DataGrid(props: DataGridProps) {
           {statusNotice() ||
             ((props.rowOffset ?? 0) > 0 && props.rows.length > 0
               ? `Rows ${(props.rowOffset ?? 0) + 1}–${(props.rowOffset ?? 0) + props.rows.length} (${props.rows.length} rows × ${props.columns.length} cols)`
-              : `${props.rows.length} rows × ${props.columns.length} cols`)}
+              : `${orderedIndices().length}${filterByFind() && findQuery().trim() ? `/${props.rows.length}` : ''} rows × ${visibleColIndices().length} cols`)}
         </span>
       </div>
+
+      {/* Inline Quick Find Bar */}
+      <Show when={findOpen()}>
+        <div class="dg-find-bar">
+          <input
+            ref={findInputRef}
+            type="search"
+            aria-label="Find in grid"
+            placeholder="Find in grid..."
+            value={findQuery()}
+            onInput={(e) => {
+              setFindQuery(e.currentTarget.value);
+              setFindMatchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                jumpToFindMatch(e.shiftKey ? -1 : 1);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setFindOpen(false);
+                setFilterByFind(false);
+              }
+            }}
+          />
+          <span class="dg-meta">
+            {findQuery().trim()
+              ? findMatches().length > 0
+                ? `${(((findMatchIdx() % findMatches().length) + findMatches().length) % findMatches().length) + 1} / ${findMatches().length}${findMatches().length >= 5000 ? '+' : ''}`
+                : '0 matches'
+              : ''}
+          </span>
+          <button
+            type="button"
+            class="dg-tool-btn"
+            disabled={findMatches().length === 0}
+            onClick={() => jumpToFindMatch(-1)}
+            title="Previous match (Shift+Enter)"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="dg-tool-btn"
+            disabled={findMatches().length === 0}
+            onClick={() => jumpToFindMatch(1)}
+            title="Next match (Enter)"
+          >
+            ↓
+          </button>
+          <label class="inline-check" style={{ 'font-size': '11.5px' }}>
+            <input
+              type="checkbox"
+              checked={filterByFind()}
+              onChange={(e) => setFilterByFind(e.currentTarget.checked)}
+            />
+            Filter rows
+          </label>
+          <div class="dg-toolbar-spacer" />
+          <button
+            type="button"
+            class="dg-tool-btn"
+            onClick={() => {
+              setFindOpen(false);
+              setFilterByFind(false);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      </Show>
 
       {/* Main Grid + Value Editor Drawer */}
       <div class="dg-grid-layout">
@@ -955,10 +1322,27 @@ export function DataGrid(props: DataGridProps) {
 
               <For each={colVirtualizer.getVirtualItems()}>
                 {(vCol) => {
-                  const colInfo = () => (rotated() ? undefined : props.columns[vCol.index]);
+                  const origColIdx = () =>
+                    rotated() ? -1 : (visibleColIndices()[vCol.index] ?? vCol.index);
+                  const colInfo = () => (rotated() ? undefined : props.columns[origColIdx()]);
                   const origRowIdx = () =>
-                    rotated() ? (orderedIndices()[vCol.index] ?? vCol.index) : vCol.index;
-                  const isSorted = () => !rotated() && sortCol() === vCol.index;
+                    rotated() ? (orderedIndices()[vCol.index] ?? vCol.index) : origColIdx();
+                  const isServerSorted = () =>
+                    !rotated() &&
+                    Boolean(props.onServerSort && sortMode() === 'server') &&
+                    props.serverSortColumn === colInfo()?.name &&
+                    Boolean(props.serverSortDirection);
+                  const isLocalSorted = () =>
+                    !rotated() &&
+                    !(props.onServerSort && sortMode() === 'server') &&
+                    sortCol() === origColIdx();
+                  const isSorted = () => isServerSorted() || isLocalSorted();
+                  const effectiveSortDir = (): 'ascending' | 'descending' =>
+                    isServerSorted()
+                      ? props.serverSortDirection === 'desc'
+                        ? 'descending'
+                        : 'ascending'
+                      : sortDir();
 
                   return (
                     <div
@@ -967,18 +1351,18 @@ export function DataGrid(props: DataGridProps) {
                         left: `${headerOffsetWidth() + vCol.start}px`,
                         width: `${vCol.size}px`,
                       }}
-                      aria-sort={isSorted() ? sortDir() : undefined}
+                      aria-sort={isSorted() ? effectiveSortDir() : undefined}
                       onMouseEnter={(e) => {
                         if (rotated()) return;
                         const rect = e.currentTarget.getBoundingClientRect();
                         setHoveredHeader({
-                          colIdx: vCol.index,
+                          colIdx: origColIdx(),
                           x: Math.min(rect.left, window.innerWidth - 280),
                           y: rect.bottom + 4,
                         });
                       }}
                       onMouseLeave={() => {
-                        if (hoveredHeader()?.colIdx === vCol.index) {
+                        if (hoveredHeader()?.colIdx === origColIdx()) {
                           setHoveredHeader(null);
                         }
                       }}
@@ -995,12 +1379,12 @@ export function DataGrid(props: DataGridProps) {
                           type="button"
                           class="dg-sort-btn"
                           aria-description="Sortable"
-                          onClick={() => handleSort(vCol.index)}
+                          onClick={() => handleSort(origColIdx())}
                         >
                           <span class="dg-sort-col-label">
                             <span class="dg-sort-col-name">{colInfo()?.name}</span>
                             <span class="dg-col-type">
-                              {headerDetailForCol(vCol.index)?.nativeType ?? colInfo()?.nativeType}
+                              {headerDetailForCol(origColIdx())?.nativeType ?? colInfo()?.nativeType}
                             </span>
                           </span>
                           <Show
@@ -1012,13 +1396,13 @@ export function DataGrid(props: DataGridProps) {
                             }
                           >
                             <span class="dg-sort-indicator" aria-hidden="true">
-                              {sortDir() === 'ascending' ? '▲' : '▼'}
+                              {effectiveSortDir() === 'ascending' ? '▲' : '▼'}
                             </span>
                           </Show>
                         </button>
                         <div
                           class="dg-resize-handle"
-                          onMouseDown={(e) => startResize(e, vCol.index)}
+                          onMouseDown={(e) => startResize(e, origColIdx())}
                         />
                       </Show>
                     </div>
@@ -1032,7 +1416,9 @@ export function DataGrid(props: DataGridProps) {
               {(vRow) => {
                 const origRowForNormal = () =>
                   rotated() ? -1 : (orderedIndices()[vRow.index] ?? vRow.index);
-                const colInfoForRot = () => (rotated() ? props.columns[vRow.index] : undefined);
+                const rotColIdx = () =>
+                  rotated() ? (visibleColIndices()[vRow.index] ?? vRow.index) : -1;
+                const colInfoForRot = () => (rotated() ? props.columns[rotColIdx()] : undefined);
 
                 return (
                   <div
@@ -1046,7 +1432,9 @@ export function DataGrid(props: DataGridProps) {
                       class={`dg-grid-row-num ${rotated() ? 'rotated-col' : ''}`}
                       onClick={(e) => {
                         if (!rotated()) {
-                          selectCell(origRowForNormal(), 0, e.ctrlKey || e.metaKey);
+                          selectCell(origRowForNormal(), visibleColIndices()[0] ?? 0, e.ctrlKey || e.metaKey);
+                          setRangeAnchor({ vRow: vRow.index, vCol: 0 });
+                          setRangeExtent({ vRow: vRow.index, vCol: Math.max(0, visibleColIndices().length - 1) });
                         }
                       }}
                     >
@@ -1064,13 +1452,22 @@ export function DataGrid(props: DataGridProps) {
                           rotated()
                             ? (orderedIndices()[vCol.index] ?? vCol.index)
                             : origRowForNormal();
-                        const colIdx = () => (rotated() ? vRow.index : vCol.index);
+                        const colIdx = () =>
+                          rotated()
+                            ? rotColIdx()
+                            : (visibleColIndices()[vCol.index] ?? vCol.index);
                         const colDef = () => props.columns[colIdx()];
                         const cell = () => props.rows[rowIdx()]?.[colIdx()];
 
                         const isActive = () =>
                           activeCell()?.row === rowIdx() && activeCell()?.col === colIdx();
                         const isSelected = () => selectedRows().has(rowIdx());
+                        const isInRange = () => isVisualCellInRange(vRow.index, vCol.index);
+                        const isFindMatch = () => findMatchKeySet().has(`${rowIdx()}:${colIdx()}`);
+                        const isFindCurrent = () => {
+                          const cur = currentFindMatch();
+                          return Boolean(cur && cur.row === rowIdx() && cur.col === colIdx());
+                        };
                         const isEditing = () =>
                           editingCell()?.row === rowIdx() && editingCell()?.col === colIdx();
 
@@ -1084,6 +1481,9 @@ export function DataGrid(props: DataGridProps) {
                             cls.push('number');
                           }
                           if (isSelected()) cls.push('selected');
+                          if (isInRange()) cls.push('in-range');
+                          if (isFindMatch()) cls.push('find-match');
+                          if (isFindCurrent()) cls.push('find-current');
                           if (isActive()) cls.push('active');
                           if (props.isRowDeleted?.(rowIdx())) cls.push('deleted');
                           else if (props.isRowInserted?.(rowIdx())) cls.push('inserted');
@@ -1099,7 +1499,17 @@ export function DataGrid(props: DataGridProps) {
                               width: `${vCol.size}px`,
                             }}
                             title={cellDisplayText(cell())}
-                            onClick={(e) => selectCell(rowIdx(), colIdx(), e.ctrlKey || e.metaKey)}
+                            onClick={(e) => {
+                              if (e.shiftKey && rangeAnchor()) {
+                                setRangeExtent({ vRow: vRow.index, vCol: vCol.index });
+                                setActiveCell({ row: rowIdx(), col: colIdx() });
+                                props.onActiveCellChange?.(rowIdx(), colIdx());
+                              } else {
+                                setRangeAnchor({ vRow: vRow.index, vCol: vCol.index });
+                                setRangeExtent({ vRow: vRow.index, vCol: vCol.index });
+                                selectCell(rowIdx(), colIdx(), e.ctrlKey || e.metaKey);
+                              }
+                            }}
                             onDblClick={() => beginEdit(rowIdx(), colIdx())}
                             onContextMenu={(e) => {
                               e.preventDefault();
@@ -1193,6 +1603,152 @@ export function DataGrid(props: DataGridProps) {
           </aside>
         </Show>
       </div>
+
+      {/* Live Rectangular Selection Aggregation Bar */}
+      <Show when={selectionStats()}>
+        {(s) => (
+          <div class="dg-statusbar" role="status">
+            <span class="dg-stat-chip">
+              Cells: <strong>{s().cells.toLocaleString()}{s().truncated ? '+' : ''}</strong>
+            </span>
+            <span class="dg-stat-chip">
+              Non-null: <strong>{s().nonNull.toLocaleString()}</strong>
+            </span>
+            <Show when={s().nulls > 0}>
+              <span class="dg-stat-chip">
+                NULL: <strong>{s().nulls.toLocaleString()}</strong>
+              </span>
+            </Show>
+            <span class="dg-stat-chip">
+              Distinct: <strong>{s().distinct.toLocaleString()}</strong>
+            </span>
+            <Show when={s().hasNumeric}>
+              <span class="dg-stat-chip">
+                Sum: <strong>{s().sum}</strong>
+              </span>
+              <span class="dg-stat-chip">
+                Avg: <strong>{s().avg}</strong>
+              </span>
+              <span class="dg-stat-chip">
+                Min: <strong>{s().min}</strong>
+              </span>
+              <span class="dg-stat-chip">
+                Max: <strong>{s().max}</strong>
+              </span>
+            </Show>
+            <div class="dg-toolbar-spacer" />
+            <button
+              type="button"
+              class="dg-tool-btn"
+              onClick={() => {
+                const st = s();
+                const parts = [
+                  `Cells=${st.cells}`,
+                  `NonNull=${st.nonNull}`,
+                  `Null=${st.nulls}`,
+                  `Distinct=${st.distinct}`,
+                ];
+                if (st.hasNumeric) {
+                  parts.push(`Sum=${st.sum}`, `Avg=${st.avg}`, `Min=${st.min}`, `Max=${st.max}`);
+                }
+                void copyPlainText(parts.join(', '), 'Copied selection stats.');
+              }}
+            >
+              Copy Stats
+            </button>
+          </div>
+        )}
+      </Show>
+
+      {/* Column Chooser Modal */}
+      <Show when={colChooserOpen()}>
+        <div
+          class="dg-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setColChooserOpen(false);
+          }}
+        >
+          <div class="dg-modal">
+            <h2>Columns ({visibleColIndices().length} / {props.columns.length} visible)</h2>
+            <input
+              ref={(el) => queueMicrotask(() => el.focus())}
+              type="search"
+              placeholder="Filter columns..."
+              value={colChooserFilter()}
+              onInput={(e) => setColChooserFilter(e.currentTarget.value)}
+            />
+            <div class="dg-col-chooser-list">
+              <For
+                each={props.columns.filter((c) => {
+                  const q = colChooserFilter().trim().toLowerCase();
+                  return !q || c.name.toLowerCase().includes(q) || c.nativeType.toLowerCase().includes(q);
+                })}
+              >
+                {(col) => {
+                  const isVisible = () => !hiddenCols().has(col.name);
+                  return (
+                    <div class="dg-col-chooser-row">
+                      <label class="inline-check">
+                        <input
+                          type="checkbox"
+                          checked={isVisible()}
+                          onChange={() => {
+                            setHiddenCols((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(col.name)) {
+                                next.delete(col.name);
+                              } else if (props.columns.length - next.size > 1) {
+                                next.add(col.name);
+                              }
+                              return next;
+                            });
+                          }}
+                        />
+                        <span>{col.name}</span>
+                        <span class="dg-meta">{col.nativeType}</span>
+                      </label>
+                      <button
+                        type="button"
+                        class="dg-tool-btn"
+                        disabled={!isVisible()}
+                        onClick={() => {
+                          const origIdx = props.columns.findIndex((c) => c.name === col.name);
+                          const visIdx = visibleColIndices().indexOf(origIdx);
+                          if (visIdx >= 0) {
+                            if (rotated()) rowVirtualizer.scrollToIndex(visIdx, { align: 'center' });
+                            else colVirtualizer.scrollToIndex(visIdx, { align: 'center' });
+                          }
+                          setColChooserOpen(false);
+                        }}
+                      >
+                        Jump
+                      </button>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+            <div class="dialog-footer">
+              <button
+                type="button"
+                class="btn btn-secondary"
+                onClick={() => setHiddenCols(new Set<string>())}
+              >
+                Show All
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => setColChooserOpen(false)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      </Show>
 
       {/* Expanded Value Editor Modal */}
       <Show when={inspectorExpanded()}>
@@ -1333,6 +1889,45 @@ export function DataGrid(props: DataGridProps) {
             >
               Copy Row(s) ({copyFormat().toUpperCase()})
             </button>
+
+            <Show
+              when={
+                props.onNavigateForeignKey &&
+                props.foreignKeys &&
+                (() => {
+                  const colName = props.columns[menu().col]?.name;
+                  const val = props.rows[menu().row]?.[menu().col];
+                  return Boolean(
+                    colName &&
+                      val &&
+                      val.kind !== 'null' &&
+                      val.kind !== 'expression' &&
+                      props.foreignKeys!.some((fk) => fk.columnName === colName)
+                  );
+                })()
+              }
+            >
+              <div class="dg-context-sep" />
+              <For
+                each={(props.foreignKeys ?? []).filter(
+                  (fk) => fk.columnName === props.columns[menu().col]?.name
+                )}
+              >
+                {(fk) => (
+                  <button
+                    type="button"
+                    class="dg-context-item"
+                    onClick={() => {
+                      const val = props.rows[menu().row]?.[menu().col];
+                      if (val) props.onNavigateForeignKey?.(fk, val);
+                      setContextMenu(null);
+                    }}
+                  >
+                    Go to Referenced Row → {fk.referencedTable}.{fk.referencedColumn}
+                  </button>
+                )}
+              </For>
+            </Show>
 
             <Show when={props.editable}>
               <div class="dg-context-sep" />

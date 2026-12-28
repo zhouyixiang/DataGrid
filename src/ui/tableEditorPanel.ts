@@ -19,6 +19,11 @@ import { buildWebviewHtml } from './webviewHtml.js';
 
 const MAX_BUFFERED_EXPORT_BATCHES = 4;
 
+export interface TableEditorInitialFilter {
+  where?: string;
+  orderBy?: string;
+}
+
 export class TableEditorPanel {
   private static readonly panels = new Map<string, TableEditorPanel>();
 
@@ -28,6 +33,7 @@ export class TableEditorPanel {
   private ddl = '';
   private table: string;
   private panelKey: string;
+  private initialFilter: TableEditorInitialFilter | undefined;
 
   private constructor(
     private readonly extensionUri: vscode.Uri,
@@ -37,10 +43,12 @@ export class TableEditorPanel {
     private readonly database: string,
     table: string,
     panelKey: string,
-    private readonly executionEngine?: ExecutionEngine
+    private readonly executionEngine?: ExecutionEngine,
+    initialFilter?: TableEditorInitialFilter
   ) {
     this.table = table;
     this.panelKey = panelKey;
+    this.initialFilter = initialFilter;
     this.panel = vscode.window.createWebviewPanel(
       'datagrid.tableEditor',
       `${table} (${database})`,
@@ -109,12 +117,16 @@ export class TableEditorPanel {
     connectionId: string,
     database: string,
     table: string,
-    executionEngine?: ExecutionEngine
+    executionEngine?: ExecutionEngine,
+    initialFilter?: TableEditorInitialFilter
   ): TableEditorPanel {
     const key = `${connectionId}::${database}::${table}`;
     const existing = TableEditorPanel.panels.get(key);
     if (existing) {
       existing.panel.reveal(vscode.ViewColumn.Active);
+      if (initialFilter) {
+        void existing.rpc.notify('table/applyFilter', initialFilter);
+      }
       return existing;
     }
     const created = new TableEditorPanel(
@@ -125,7 +137,8 @@ export class TableEditorPanel {
       database,
       table,
       key,
-      executionEngine
+      executionEngine,
+      initialFilter
     );
     TableEditorPanel.panels.set(key, created);
     return created;
@@ -161,9 +174,15 @@ export class TableEditorPanel {
       this.details = details;
       this.ddl = ddl;
 
+      const where = this.initialFilter?.where ?? '';
+      const orderBy = this.initialFilter?.orderBy ?? '';
+      this.initialFilter = undefined;
+
       const q = driver.dialect.buildSelectQuery({
         database: this.database,
         table: this.table,
+        where,
+        orderBy,
         limit: pageSize,
         offset: 0,
       });
@@ -178,8 +197,8 @@ export class TableEditorPanel {
         pageSize,
         page,
         pageIndex: 0,
-        where: '',
-        orderBy: '',
+        where,
+        orderBy,
       };
     });
 
@@ -419,6 +438,68 @@ export class TableEditorPanel {
         }
       }
     );
+
+    this.rpc.handle<{ where: string }, { totalRowCount: number }>(
+      'table/countRows',
+      async ({ where }) => {
+        const { conn, driver } = this.getDriver();
+        const session = await this.connectionManager.connect(this.connectionId);
+        const whereSql = where.trim() ? ` WHERE ${where.trim()}` : '';
+        const sql = `SELECT COUNT(*) AS total FROM ${driver.dialect.quoteIdentifier(this.database)}.${driver.dialect.quoteIdentifier(this.table)}${whereSql}`;
+        const startedAt = new Date().toISOString();
+        const start = performance.now();
+        try {
+          const res = await session.execute(sql);
+          const cell = res.rows[0]?.[0];
+          const total =
+            cell && cell.kind !== 'null' && cell.kind !== 'binary'
+              ? Number.parseInt(cell.value, 10)
+              : 0;
+          const totalRowCount = Number.isFinite(total) ? total : 0;
+          this.executionEngine?.recordLog({
+            connectionId: conn.id,
+            connectionName: conn.name,
+            database: this.database,
+            sql,
+            startedAt,
+            durationMs: res.durationMs ?? Math.round((performance.now() - start) * 100) / 100,
+            rowCount: 1,
+            status: 'ok',
+          });
+          return { totalRowCount };
+        } catch (err) {
+          this.executionEngine?.recordLog({
+            connectionId: conn.id,
+            connectionName: conn.name,
+            database: this.database,
+            sql,
+            startedAt,
+            durationMs: Math.round((performance.now() - start) * 100) / 100,
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        }
+      }
+    );
+
+    this.rpc.handle<
+      { database: string; table: string; column: string; value: CellValue },
+      void
+    >('table/openForeignKeyRow', ({ database, table, column, value }) => {
+      const { driver } = this.getDriver();
+      const where = `${driver.dialect.quoteIdentifier(column)} = ${driver.dialect.formatLiteral(value)}`;
+      TableEditorPanel.open(
+        this.extensionUri,
+        this.connectionManager,
+        this.registry,
+        this.connectionId,
+        database,
+        table,
+        this.executionEngine,
+        { where }
+      );
+    });
 
     this.rpc.handle<{ database: string; table: string }, void>(
       'table/openForeignKeyTarget',

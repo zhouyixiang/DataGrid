@@ -243,6 +243,21 @@
         "command": "datagrid.setConsoleLimit",
         "title": "DataGrid: Set Console Page Size",
         "icon": "$(layers)"
+      },
+      {
+        "command": "datagrid.explainAnalyzeStatement",
+        "title": "DataGrid: Explain Analyze Statement",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "datagrid.formatSql",
+        "title": "DataGrid: Format SQL",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "datagrid.filterDatabases",
+        "title": "DataGrid: Filter Visible Databases...",
+        "icon": "$(filter)"
       }
     ],
     "keybindings": [
@@ -295,6 +310,21 @@
           "command": "datagrid.rollbackTransaction",
           "when": "editorLangId == sql",
           "group": "navigation@7"
+        },
+        {
+          "command": "datagrid.explainStatement",
+          "when": "editorLangId == sql",
+          "group": "1_tools@1"
+        },
+        {
+          "command": "datagrid.explainAnalyzeStatement",
+          "when": "editorLangId == sql",
+          "group": "1_tools@2"
+        },
+        {
+          "command": "datagrid.formatSql",
+          "when": "editorLangId == sql",
+          "group": "1_tools@3"
         }
       ],
       "view/title": [
@@ -374,6 +404,11 @@
           "command": "datagrid.refresh",
           "when": "view == datagrid.explorer && viewItem == connection:connected",
           "group": "1_connection@4"
+        },
+        {
+          "command": "datagrid.filterDatabases",
+          "when": "view == datagrid.explorer && viewItem == connection:connected",
+          "group": "1_connection@5"
         },
         {
           "command": "datagrid.editConnection",

@@ -4,6 +4,7 @@ import type {
   ConnectionConfig,
   ConnectionSecretUpdates,
   ConnectionTestResult,
+  DatabaseNode,
   DriverDescriptor,
   ExportOptions,
   ExportScope,
@@ -81,6 +82,10 @@ export type ConnectionRpcMap = {
     params: ConnectionTestRequest;
     result: ConnectionTestResult;
   };
+  'connection/listDatabases': {
+    params: ConnectionTestRequest;
+    result: { databases: DatabaseNode[]; error?: string };
+  };
   'connection/save': {
     params: ConnectionSaveRequest;
     result: ConnectionSaveResult;
@@ -146,7 +151,35 @@ export type ResultsRpcMap = {
     result: void;
   };
   'results/loadPage': {
-    params: { tabId: string; pageIndex: number; pageSize?: number };
+    params: {
+      tabId: string;
+      pageIndex: number;
+      pageSize?: number;
+      sortColumn?: string | null;
+      sortDirection?: 'asc' | 'desc' | null;
+    };
+    result: void;
+  };
+  'results/countRows': {
+    params: { tabId: string };
+    result: { totalRowCount: number };
+  };
+  'results/previewChanges': {
+    params: { tabId: string; changeset: GridChangeset };
+    result: ChangesetPreview;
+  };
+  'results/submitChanges': {
+    params: { tabId: string; changeset: GridChangeset };
+    result: { ok: boolean; executedStatements: number; affectedRows: number };
+  };
+  'results/openForeignKeyRow': {
+    params: {
+      connectionId: string;
+      database: string;
+      table: string;
+      column: string;
+      value: CellValue;
+    };
     result: void;
   };
   'results/copyFormatted': {
@@ -228,6 +261,14 @@ export type TableEditorRpcMap = {
   'table/openForeignKeyTarget': {
     params: { database: string; table: string };
     result: void;
+  };
+  'table/openForeignKeyRow': {
+    params: { database: string; table: string; column: string; value: CellValue };
+    result: void;
+  };
+  'table/countRows': {
+    params: { where: string };
+    result: { totalRowCount: number };
   };
   'table/openDdlInConsole': {
     params: undefined;

@@ -6,12 +6,14 @@ import type {
   ResultsExportRequest,
   ResultsStatePayload,
 } from '../../shared/protocol.js';
+import { commitChangeset, previewChangeset } from '../core/changesetEngine.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
 import { exportToFile, formatRowsToString } from '../core/dataExporter.js';
 import type { ExecutionEngine } from '../core/executionEngine.js';
 import { WebviewRpcHost } from '../core/webviewRpc.js';
 import type { DriverRegistry } from '../drivers/registry.js';
-import type { ExportFormat } from '../../shared/models.js';
+import type { CellValue, ChangesetPreview, ExportFormat, GridChangeset } from '../../shared/models.js';
+import { TableEditorPanel } from './tableEditorPanel.js';
 import { buildWebviewHtml } from './webviewHtml.js';
 
 export function exportFileFilters(format: ExportFormat): Record<string, string[]> {
@@ -174,12 +176,115 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
       await this.engine.cancelTab(tabId);
     });
 
-    rpc.handle<{ tabId: string; pageIndex: number; pageSize?: number }, void>(
-      'results/loadPage',
-      async ({ tabId, pageIndex, pageSize }) => {
-        await this.engine.loadTabPage(tabId, pageIndex, pageSize);
+    rpc.handle<
+      {
+        tabId: string;
+        pageIndex: number;
+        pageSize?: number;
+        sortColumn?: string | null;
+        sortDirection?: 'asc' | 'desc' | null;
+      },
+      void
+    >('results/loadPage', async ({ tabId, pageIndex, pageSize, sortColumn, sortDirection }) => {
+      await this.engine.loadTabPage(tabId, pageIndex, pageSize, sortColumn, sortDirection);
+    });
+
+    rpc.handle<{ tabId: string }, { totalRowCount: number }>(
+      'results/countRows',
+      async ({ tabId }) => {
+        const totalRowCount = await this.engine.countTabRows(tabId);
+        return { totalRowCount };
       }
     );
+
+    rpc.handle<{ tabId: string; changeset: GridChangeset }, ChangesetPreview>(
+      'results/previewChanges',
+      ({ tabId, changeset }) => {
+        const tab = this.engine.getTab(tabId);
+        if (!tab?.editableTable?.canEdit) {
+          throw new Error(tab?.editableTable?.reason ?? 'This result set is not editable.');
+        }
+        const conn = this.connectionManager.getConnection(tab.connectionId);
+        if (!conn) throw new Error('Connection no longer exists.');
+        const driver = this.registry.get(conn.driver);
+        return previewChangeset(driver, tab.editableTable.details, changeset);
+      }
+    );
+
+    rpc.handle<
+      { tabId: string; changeset: GridChangeset },
+      { ok: boolean; executedStatements: number; affectedRows: number }
+    >('results/submitChanges', async ({ tabId, changeset }) => {
+      const tab = this.engine.getTab(tabId);
+      if (!tab?.editableTable?.canEdit) {
+        throw new Error(tab?.editableTable?.reason ?? 'This result set is not editable.');
+      }
+      const conn = this.connectionManager.getConnection(tab.connectionId);
+      if (!conn) throw new Error('Connection no longer exists.');
+      const driver = this.registry.get(conn.driver);
+      const session = await this.connectionManager.connect(tab.connectionId);
+      const res = await commitChangeset(
+        driver,
+        session,
+        tab.editableTable.details,
+        changeset,
+        conn.readOnly,
+        (event) => {
+          this.engine.recordLog({
+            connectionId: conn.id,
+            connectionName: conn.name,
+            database: tab.editableTable!.database,
+            sql: event.previewSql,
+            startedAt: event.startedAt,
+            durationMs: event.durationMs,
+            affectedRows: event.affectedRows,
+            status: event.status,
+            error: event.error,
+          });
+        }
+      );
+      if (tab.paginated) {
+        await this.engine.loadTabPage(tab.id, tab.pageIndex ?? 0, tab.pageSize);
+      } else {
+        await this.engine.executeStatements(
+          {
+            connectionId: tab.connectionId,
+            database: tab.database,
+            txMode: 'auto',
+            inTransaction: false,
+          },
+          [tab.sql],
+          tab.pageSize ?? 500
+        );
+      }
+      return { ok: true, ...res };
+    });
+
+    rpc.handle<
+      {
+        connectionId: string;
+        database: string;
+        table: string;
+        column: string;
+        value: CellValue;
+      },
+      void
+    >('results/openForeignKeyRow', ({ connectionId, database, table, column, value }) => {
+      const conn = this.connectionManager.getConnection(connectionId);
+      if (!conn) throw new Error('Connection no longer exists.');
+      const driver = this.registry.get(conn.driver);
+      const where = `${driver.dialect.quoteIdentifier(column)} = ${driver.dialect.formatLiteral(value)}`;
+      TableEditorPanel.open(
+        this.extensionUri,
+        this.connectionManager,
+        this.registry,
+        connectionId,
+        database,
+        table,
+        this.engine,
+        { where }
+      );
+    });
 
     rpc.handle<undefined, void>('results/clearLogs', () => {
       this.engine.clearLogs();

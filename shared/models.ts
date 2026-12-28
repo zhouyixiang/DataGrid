@@ -45,6 +45,8 @@ export interface ConnectionConfig {
   connectTimeoutMs: number;
   charset?: string;
   timezone?: string;
+  hideSystemDatabases?: boolean;
+  visibleDatabases?: string[];
 }
 
 /** Sensitive credentials persisted exclusively in VS Code SecretStorage. */
@@ -272,6 +274,40 @@ export interface QueryExecutionLogEntry {
   error?: string;
 }
 
+export interface EditableResultTable {
+  database: string;
+  table: string;
+  details: TableDetails;
+  canEdit: boolean;
+  reason?: string;
+}
+
+export interface ExplainPlanNode {
+  id: string;
+  operation: string;
+  table?: string;
+  alias?: string;
+  accessType?: string;
+  key?: string;
+  possibleKeys?: string[];
+  keyLength?: string;
+  rowsExamined?: number;
+  rowsProduced?: number;
+  filtered?: number;
+  cost?: number;
+  attachedCondition?: string;
+  warnings: string[];
+  children: ExplainPlanNode[];
+}
+
+export interface ExplainPlanData {
+  format: 'json' | 'tree';
+  raw: string;
+  root?: ExplainPlanNode;
+  queryCost?: number;
+  sql: string;
+}
+
 export interface ResultTabData {
   id: string;
   title: string;
@@ -290,6 +326,12 @@ export interface ResultTabData {
   pageIndex?: number;
   pageSize?: number;
   isPaging?: boolean;
+  totalRowCount?: number;
+  isCounting?: boolean;
+  sortColumn?: string;
+  sortDirection?: 'asc' | 'desc';
+  editableTable?: EditableResultTable;
+  explainPlan?: ExplainPlanData;
 }
 
 export type RowKey = Record<string, CellValue>;

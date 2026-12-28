@@ -1,8 +1,9 @@
-import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type {
   ConnectionConfig,
   ConnectionSecretUpdates,
   ConnectionTestResult,
+  DatabaseNode,
   DriverDescriptor,
   EnvironmentTag,
   SavedSecretFlags,
@@ -16,12 +17,13 @@ import type {
 } from '../../../shared/protocol.js';
 import { rpcCall } from '../lib/rpc.js';
 
-type TabId = 'general' | 'ssh' | 'ssl' | 'advanced';
+type TabId = 'general' | 'ssh' | 'ssl' | 'schemas' | 'advanced';
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'ssh', label: 'SSH Tunnel' },
   { id: 'ssl', label: 'SSL / TLS' },
+  { id: 'schemas', label: 'Schemas' },
   { id: 'advanced', label: 'Advanced' },
 ];
 
@@ -104,6 +106,14 @@ export function ConnectionForm() {
   const [charset, setCharset] = createSignal('utf8mb4');
   const [timezone, setTimezone] = createSignal('');
 
+  // Schema visibility filter fields
+  const [hideSystemDatabases, setHideSystemDatabases] = createSignal(false);
+  const [visibleDatabases, setVisibleDatabases] = createSignal<string[]>([]);
+  const [serverDatabases, setServerDatabases] = createSignal<DatabaseNode[]>([]);
+  const [loadingDbs, setLoadingDbs] = createSignal(false);
+  const [dbFilter, setDbFilter] = createSignal('');
+  const [dbLoadError, setDbLoadError] = createSignal<string | null>(null);
+
   // UI state
   const [testing, setTesting] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
@@ -158,6 +168,8 @@ export function ConnectionForm() {
         setConnectTimeoutMs(String(c.connectTimeoutMs || 10000));
         setCharset(c.charset ?? 'utf8mb4');
         setTimezone(c.timezone ?? '');
+        setHideSystemDatabases(Boolean(c.hideSystemDatabases));
+        setVisibleDatabases(c.visibleDatabases ?? []);
       }
     } finally {
       setLoaded(true);
@@ -201,6 +213,8 @@ export function ConnectionForm() {
       connectTimeoutMs: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 10000,
       charset: charset().trim() || undefined,
       timezone: timezone().trim() || undefined,
+      hideSystemDatabases: hideSystemDatabases(),
+      visibleDatabases: visibleDatabases().length > 0 ? visibleDatabases() : undefined,
     };
 
     const secretUpdates: ConnectionSecretUpdates = {};
@@ -332,6 +346,49 @@ export function ConnectionForm() {
       setTestResult({ ok: false, error: message });
       setStatusMessage(`Save failed: ${message}`);
       setSaving(false);
+    }
+  };
+
+  const handleLoadDatabases = async () => {
+    setLoadingDbs(true);
+    setDbLoadError(null);
+    try {
+      const payload = buildPayload();
+      const res = await rpcCall<{ databases: DatabaseNode[]; error?: string }, typeof payload>(
+        'connection/listDatabases',
+        payload
+      );
+      if (res.error) {
+        setDbLoadError(res.error);
+      } else {
+        setServerDatabases(res.databases);
+      }
+    } catch (err) {
+      setDbLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingDbs(false);
+    }
+  };
+
+  const filteredServerDatabases = createMemo(() => {
+    const q = dbFilter().trim().toLowerCase();
+    const list = serverDatabases();
+    return q ? list.filter((d) => d.name.toLowerCase().includes(q)) : list;
+  });
+
+  const toggleVisibleDb = (name: string) => {
+    const all = serverDatabases().map((d) => d.name);
+    const current =
+      visibleDatabases().length > 0 ? new Set(visibleDatabases()) : new Set(all);
+    if (current.has(name)) {
+      current.delete(name);
+    } else {
+      current.add(name);
+    }
+    if (current.size === all.length && all.length > 0) {
+      setVisibleDatabases([]);
+    } else {
+      setVisibleDatabases(Array.from(current).sort());
     }
   };
 
@@ -903,6 +960,114 @@ export function ConnectionForm() {
                   </div>
                 </div>
               </fieldset>
+            </div>
+          </div>
+
+          {/* Schemas Tab */}
+          <div
+            role="tabpanel"
+            id="panel-schemas"
+            data-tab="schemas"
+            aria-labelledby="tab-schemas"
+            hidden={activeTab() !== 'schemas'}
+          >
+            <div class="panel-body">
+              <label class="inline-check">
+                <input
+                  type="checkbox"
+                  name="hideSystemDatabases"
+                  checked={hideSystemDatabases()}
+                  onChange={(e) => setHideSystemDatabases(e.currentTarget.checked)}
+                />
+                Hide system databases (information_schema, mysql, performance_schema, sys)
+              </label>
+
+              <div class="dg-toolbar-group" style={{ 'flex-wrap': 'wrap' }}>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  disabled={loadingDbs()}
+                  onClick={() => void handleLoadDatabases()}
+                >
+                  {loadingDbs() ? 'Loading...' : 'Load Databases from Server'}
+                </button>
+                <Show when={visibleDatabases().length > 0}>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    onClick={() => setVisibleDatabases([])}
+                  >
+                    Show All (Clear Filter)
+                  </button>
+                </Show>
+                <span class="hint">
+                  {visibleDatabases().length === 0
+                    ? 'Showing all databases'
+                    : `Showing ${visibleDatabases().length} selected database(s)`}
+                </span>
+              </div>
+
+              <Show when={dbLoadError()}>
+                <div class="status-banner err" role="alert">
+                  {dbLoadError()}
+                </div>
+              </Show>
+
+              <Show when={serverDatabases().length > 0}>
+                <div class="field">
+                  <label for="schema-filter">Filter database list</label>
+                  <input
+                    type="search"
+                    id="schema-filter"
+                    placeholder="Type to filter..."
+                    value={dbFilter()}
+                    onInput={(e) => setDbFilter(e.currentTarget.value)}
+                  />
+                </div>
+
+                <div class="dg-schema-list">
+                  <For each={filteredServerDatabases()}>
+                    {(db) => {
+                      const isChecked = () =>
+                        visibleDatabases().length === 0
+                          ? !(hideSystemDatabases() && db.isSystem)
+                          : visibleDatabases().includes(db.name);
+                      return (
+                        <label class="inline-check">
+                          <input
+                            type="checkbox"
+                            checked={isChecked()}
+                            onChange={() => toggleVisibleDb(db.name)}
+                          />
+                          <span>{db.name}</span>
+                          <Show when={db.isSystem}>
+                            <span class="dg-meta">(system)</span>
+                          </Show>
+                        </label>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+
+              <Show when={serverDatabases().length === 0 && visibleDatabases().length > 0}>
+                <div class="dg-schema-list">
+                  <For each={visibleDatabases()}>
+                    {(name) => (
+                      <label class="inline-check">
+                        <input
+                          type="checkbox"
+                          checked={true}
+                          onChange={() =>
+                            setVisibleDatabases((prev) => prev.filter((n) => n !== name))
+                          }
+                        />
+                        <span>{name}</span>
+                      </label>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </div>
           </div>
 

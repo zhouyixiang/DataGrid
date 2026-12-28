@@ -4,12 +4,16 @@ import type { StorageLike } from '../core/connectionManager.js';
 import {
   applyDefaultLimit,
   detectDangerousStatement,
+  detectSingleTableOrigin,
+  evaluateEditableTable,
   ExecutionEngine,
   isMutatingStatement,
+  wrapSqlWithOrderAndLimit,
 } from '../core/executionEngine.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
+import { createDefaultDriverRegistry } from '../drivers/registry.js';
 import { QueryHistoryStore } from '../core/queryHistory.js';
-import type { QueryResult } from '../../shared/models.js';
+import type { QueryResult, TableDetails } from '../../shared/models.js';
 import type { IDbSession } from '../drivers/types.js';
 import { MySqlDialect } from '../drivers/mysql/mysqlDialect.js';
 
@@ -213,5 +217,123 @@ describe('executionEngine helpers', () => {
     expect(engine.getState().logs[0].sql).toContain('UPDATE `app`.`users`');
     expect(history.list()).toHaveLength(1);
     expect(history.list()[0].affectedRows).toBe(1);
+  });
+
+  it('detects single-table editable query results and validates PK presence', () => {
+    expect(
+      detectSingleTableOrigin([
+        { name: 'id', nativeType: 'int', canonicalType: 'number', database: 'app', table: 'users' },
+        { name: 'name', nativeType: 'varchar', canonicalType: 'string', database: 'app', table: 'users' },
+      ])
+    ).toEqual({ database: 'app', table: 'users' });
+
+    expect(
+      detectSingleTableOrigin([
+        { name: 'id', nativeType: 'int', canonicalType: 'number', database: 'app', table: 'users' },
+        { name: 'total', nativeType: 'decimal', canonicalType: 'decimal', database: 'app', table: 'orders' },
+      ])
+    ).toBeUndefined();
+
+    const details: TableDetails = {
+      database: 'app',
+      table: 'users',
+      columns: [
+        { name: 'id', nativeType: 'int', canonicalType: 'number', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: true, indexes: [] },
+        { name: 'name', nativeType: 'varchar(50)', canonicalType: 'string', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false, indexes: [] },
+      ],
+      indexes: [],
+      foreignKeys: [],
+    };
+    expect(
+      evaluateEditableTable(details, [{ name: 'id', nativeType: 'int', canonicalType: 'number' }, { name: 'name', nativeType: 'varchar', canonicalType: 'string' }], false).canEdit
+    ).toBe(true);
+    expect(
+      evaluateEditableTable(details, [{ name: 'name', nativeType: 'varchar', canonicalType: 'string' }], false).canEdit
+    ).toBe(false);
+    expect(
+      evaluateEditableTable(details, [{ name: 'id', nativeType: 'int', canonicalType: 'number' }], true).canEdit
+    ).toBe(false);
+  });
+
+  it('wraps queries with server-side ORDER BY and LIMIT/OFFSET', () => {
+    expect(wrapSqlWithOrderAndLimit('SELECT * FROM users;', dialect, 500, 1000, 'created_at', 'desc')).toEqual({
+      sql: 'SELECT * FROM (SELECT * FROM users) AS _dg_sort ORDER BY `created_at` DESC LIMIT 501 OFFSET 1000',
+      limitApplied: true,
+      fetchLimit: 500,
+      offset: 1000,
+    });
+  });
+
+  it('supports countTabRows and executeExplain (JSON + ANALYZE + fallback)', async () => {
+    const session = {
+      async useDatabase() {},
+      async execute(sql: string): Promise<QueryResult> {
+        if (sql.includes('COUNT(*)')) {
+          return {
+            columns: [{ name: 'total', nativeType: 'bigint', canonicalType: 'bigint' }],
+            rows: [[{ kind: 'bigint', value: '1234' }]],
+            rowCount: 1,
+            durationMs: 3,
+          };
+        }
+        if (sql.startsWith('EXPLAIN ANALYZE ')) {
+          return {
+            columns: [{ name: 'EXPLAIN', nativeType: 'text', canonicalType: 'string' }],
+            rows: [[{ kind: 'text', value: '-> Table scan on items (actual time=0.1..1.2 rows=10 loops=1)' }]],
+            rowCount: 1,
+            durationMs: 2,
+          };
+        }
+        if (sql.startsWith('EXPLAIN FORMAT=JSON ')) {
+          return {
+            columns: [{ name: 'EXPLAIN', nativeType: 'json', canonicalType: 'json' }],
+            rows: [[{ kind: 'json', value: JSON.stringify({ query_block: { select_id: 1, table: { table_name: 'items', access_type: 'ALL' } } }) }]],
+            rowCount: 1,
+            durationMs: 1,
+          };
+        }
+        return {
+          columns: [{ name: 'id', nativeType: 'int', canonicalType: 'number' }],
+          rows: [[{ kind: 'number', value: '1' }], [{ kind: 'number', value: '2' }], [{ kind: 'number', value: '3' }]],
+          rowCount: 3,
+          durationMs: 1,
+        };
+      },
+      async cancelCurrentQuery() {},
+    } as unknown as IDbSession;
+
+    const cm = {
+      getConnection: () => ({ id: 'c1', name: 'Local', driver: 'mysql', readOnly: false }),
+      connect: async () => session,
+      getSession: () => session,
+    } as unknown as ConnectionManager;
+
+    const history = new QueryHistoryStore(createMemStorage());
+    const engine = new ExecutionEngine(cm, history, undefined, createDefaultDriverRegistry());
+
+    const [tab] = await engine.executeStatements(
+      { connectionId: 'c1', database: 'app', txMode: 'auto', inTransaction: false },
+      ['SELECT id FROM items'],
+      2
+    );
+    const total = await engine.countTabRows(tab.id);
+    expect(total).toBe(1234);
+    expect(tab.totalRowCount).toBe(1234);
+
+    const expTab = await engine.executeExplain(
+      { connectionId: 'c1', database: 'app', txMode: 'auto', inTransaction: false },
+      'SELECT * FROM items',
+      false
+    );
+    expect(expTab.explainPlan?.format).toBe('json');
+    expect(expTab.explainPlan?.root?.children[0]?.warnings).toContain('Full Table Scan');
+
+    const anaTab = await engine.executeExplain(
+      { connectionId: 'c1', database: 'app', txMode: 'auto', inTransaction: false },
+      'SELECT * FROM items',
+      true
+    );
+    expect(anaTab.explainPlan?.format).toBe('tree');
+    expect(anaTab.explainPlan?.raw).toContain('Table scan on items');
   });
 });

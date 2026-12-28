@@ -5,6 +5,7 @@ import type {
   ColumnIndexRef,
   ExportOptions,
   ExportScope,
+  ForeignKeyInfo,
   GridChangeset,
   QueryColumn,
   RowKey,
@@ -54,6 +55,10 @@ export function TableEditor() {
   const [durationMs, setDurationMs] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
+  const [totalRowCount, setTotalRowCount] = createSignal<number | undefined>(undefined);
+  const [isCounting, setIsCounting] = createSignal(false);
+  const [serverSortCol, setServerSortCol] = createSignal<string | undefined>(undefined);
+  const [serverSortDir, setServerSortDir] = createSignal<'asc' | 'desc' | undefined>(undefined);
 
   // Staged editing state
   const [editedCells, setEditedCells] = createSignal<Map<number, Record<number, CellValue>>>(
@@ -103,6 +108,9 @@ export function TableEditor() {
       setDurationMs(res.page.durationMs);
       setPageIndex(nextPageIndex);
       setPageSize(limit);
+      if (where !== appliedWhere()) {
+        setTotalRowCount(undefined);
+      }
       setAppliedWhere(where);
       setAppliedOrderBy(orderBy);
       setActiveCell(null);
@@ -127,9 +135,24 @@ export function TableEditor() {
       if (data?.details) setDetails(data.details);
       if (data?.ddl !== undefined) setDdl(data.ddl);
     });
+    const offFilter = onRpcNotification('table/applyFilter', (payload) => {
+      const data = payload as { where?: string; orderBy?: string } | undefined;
+      if (!data) return;
+      const nextWhere = data.where ?? '';
+      const nextOrder = data.orderBy ?? '';
+      confirmIfDirty(() => {
+        setActiveTab('data');
+        setWhereInput(nextWhere);
+        setOrderByInput(nextOrder);
+        setServerSortCol(undefined);
+        setServerSortDir(undefined);
+        void loadPage(0, nextWhere, nextOrder, pageSize());
+      });
+    });
     onCleanup(() => {
       window.removeEventListener('keydown', onKey);
       offStruct();
+      offFilter();
     });
 
     try {
@@ -140,6 +163,10 @@ export function TableEditor() {
       setDdl(init.ddl);
       setPageSize(init.pageSize);
       setPageIndex(init.pageIndex);
+      setWhereInput(init.where ?? '');
+      setOrderByInput(init.orderBy ?? '');
+      setAppliedWhere(init.where ?? '');
+      setAppliedOrderBy(init.orderBy ?? '');
       setColumns(init.page.columns);
       setOriginalRows(init.page.rows);
       setDurationMs(init.page.durationMs);
@@ -346,6 +373,41 @@ export function TableEditor() {
     await rpcCall('table/copyText', { text });
   };
 
+  const handleCountRows = async () => {
+    setIsCounting(true);
+    try {
+      const res = await rpcCall<{ totalRowCount: number }, { where: string }>(
+        'table/countRows',
+        { where: appliedWhere() }
+      );
+      setTotalRowCount(res.totalRowCount);
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setIsCounting(false);
+    }
+  };
+
+  const handleServerSort = (colName: string, dir: 'asc' | 'desc' | null) => {
+    const escaped = `\`${colName.replace(/`/g, '``')}\``;
+    const nextOrder = dir ? `${escaped} ${dir === 'desc' ? 'DESC' : 'ASC'}` : '';
+    confirmIfDirty(() => {
+      setServerSortCol(dir ? colName : undefined);
+      setServerSortDir(dir ?? undefined);
+      setOrderByInput(nextOrder);
+      void loadPage(0, appliedWhere(), nextOrder, pageSize());
+    });
+  };
+
+  const handleNavigateFk = (fk: ForeignKeyInfo, value: CellValue) => {
+    void rpcCall('table/openForeignKeyRow', {
+      database: fk.referencedDatabase,
+      table: fk.referencedTable,
+      column: fk.referencedColumn,
+      value,
+    });
+  };
+
   const handleExport = async (
     cols: QueryColumn[],
     rows: CellValue[][],
@@ -484,12 +546,17 @@ export function TableEditor() {
                 <DataGrid
                   columns={columns()}
                   columnDetails={det().columns}
+                  foreignKeys={det().foreignKeys}
                   rows={displayRows()}
                   rowOffset={pageIndex() * pageSize()}
-                  pageKey={pageIndex()}
+                  pageKey={`${pageIndex()}:${appliedOrderBy()}`}
                   defaultTableName={`${det().database}.${det().table}`}
                   allowFullExport={true}
                   editable={!readOnly()}
+                  serverSortColumn={serverSortCol()}
+                  serverSortDirection={serverSortDir()}
+                  onServerSort={handleServerSort}
+                  onNavigateForeignKey={handleNavigateFk}
                   isRowInserted={(r) => r >= originalRows().length}
                   isRowDeleted={(r) => deletedRows().has(r)}
                   isCellEdited={(r, c) => Boolean(editedCells().get(r) && c in editedCells().get(r)!)}
@@ -586,7 +653,12 @@ export function TableEditor() {
                         >
                           ‹
                         </button>
-                        <span class="dg-meta">Page {pageIndex() + 1}</span>
+                        <span class="dg-meta">
+                          Page {pageIndex() + 1}
+                          {totalRowCount() !== undefined && pageSize() > 0
+                            ? ` / ${Math.max(1, Math.ceil(totalRowCount()! / pageSize()))}`
+                            : ''}
+                        </span>
                         <button
                           type="button"
                           class="dg-tool-btn"
@@ -636,6 +708,19 @@ export function TableEditor() {
                           }
                         >
                           Refresh
+                        </button>
+                        <button
+                          type="button"
+                          class="dg-tool-btn"
+                          disabled={busy() || isCounting()}
+                          onClick={() => void handleCountRows()}
+                          title="Run SELECT COUNT(*) for current filter"
+                        >
+                          {isCounting()
+                            ? 'Counting...'
+                            : totalRowCount() !== undefined
+                              ? `Total: ${totalRowCount()!.toLocaleString()}`
+                              : 'Count rows'}
                         </button>
                         <span class="dg-meta">{durationMs()} ms</span>
                       </div>

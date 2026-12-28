@@ -3,7 +3,7 @@
   "displayName": "DataGrid",
   "description": "Fast, full-featured MySQL database client for VS Code (architected for multi-database support)",
   "version": "0.1.0",
-  "publisher": "carl",
+  "publisher": "zhouyixiang",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {

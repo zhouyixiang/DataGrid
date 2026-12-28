@@ -19,7 +19,7 @@ Use this procedure whenever the user asks to package, rebuild, or install DataGr
    - `npm run typecheck` (both extension host and `webview-ui`)
    - `npm test` (Vitest unit suite)
    - `npm run build` (minified `esbuild` bundle + Vite multi-entry webview build)
-   - `npx vsce package --no-dependencies --allow-missing-repository --skip-license`
+   - `npx vsce package --no-dependencies`
    - `code --install-extension datagrid-<version>.vsix --force`
 
 2. **If packaging only (without installing):**

@@ -18,7 +18,7 @@ NAME="$(node -p "require('./package.json').name")"
 VSIX_FILE="${NAME}-${VERSION}.vsix"
 
 echo "==> Packaging ${VSIX_FILE}..."
-npx vsce package --no-dependencies --allow-missing-repository --skip-license --out "${VSIX_FILE}"
+npx vsce package --no-dependencies --out "${VSIX_FILE}"
 
 echo "==> Installing ${VSIX_FILE} into VS Code..."
 code --install-extension "${VSIX_FILE}" --force

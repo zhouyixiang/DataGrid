@@ -1,16 +1,37 @@
 {
   "name": "datagrid",
   "displayName": "DataGrid",
-  "description": "DataGrip-inspired database client for VS Code (MySQL v1, architected for multi-database support)",
+  "description": "Fast, full-featured MySQL database client for VS Code (architected for multi-database support)",
   "version": "0.1.0",
   "publisher": "carl",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhouyixiang/DataGrid.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhouyixiang/DataGrid/issues"
+  },
+  "homepage": "https://github.com/zhouyixiang/DataGrid#readme",
+  "keywords": [
+    "mysql",
+    "mariadb",
+    "sql",
+    "database",
+    "grid",
+    "ssh",
+    "mysqldump",
+    "explain",
+    "query-console",
+    "db-client"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Other",
-    "Data Science"
+    "Data Science",
+    "Other"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [],
@@ -551,7 +572,7 @@
     "typecheck:webview": "npm --prefix webview-ui run typecheck",
     "typecheck": "npm run typecheck:ext && npm run typecheck:webview",
     "test": "vitest run",
-    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "package": "npm run build && vsce package --no-dependencies",
     "install:local": "bash scripts/install-local.sh"
   },
   "dependencies": {

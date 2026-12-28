@@ -174,6 +174,13 @@ export class ResultsViewProvider implements vscode.WebviewViewProvider, vscode.D
       await this.engine.cancelTab(tabId);
     });
 
+    rpc.handle<{ tabId: string; pageIndex: number; pageSize?: number }, void>(
+      'results/loadPage',
+      async ({ tabId, pageIndex, pageSize }) => {
+        await this.engine.loadTabPage(tabId, pageIndex, pageSize);
+      }
+    );
+
     rpc.handle<undefined, void>('results/clearLogs', () => {
       this.engine.clearLogs();
     });

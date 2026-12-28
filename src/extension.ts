@@ -877,20 +877,20 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!editor) return;
       const picked = await vscode.window.showQuickPick(
         [
-          { label: '100 rows', value: 100 },
-          { label: '500 rows', value: 500 },
-          { label: '1,000 rows', value: 1000 },
-          { label: '5,000 rows', value: 5000 },
-          { label: 'No Limit (0)', value: 0 },
+          { label: '100 rows / page', value: 100 },
+          { label: '500 rows / page', value: 500 },
+          { label: '1,000 rows / page', value: 1000 },
+          { label: '5,000 rows / page', value: 5000 },
+          { label: 'No Pagination (0 — fetch all)', value: 0 },
         ],
-        { placeHolder: 'Select default SELECT row limit for this console' }
+        { placeHolder: 'Select page size for automatic pagination in this console' }
       );
       if (!picked) return;
       consoleManager.update(editor.document.uri.toString(), { rowLimit: picked.value });
       void vscode.window.showInformationMessage(
         picked.value > 0
-          ? `DataGrid: Console default limit set to ${picked.value} rows.`
-          : 'DataGrid: Console default limit disabled.'
+          ? `DataGrid: Console page size set to ${picked.value} rows.`
+          : 'DataGrid: Console automatic pagination disabled.'
       );
     }),
 

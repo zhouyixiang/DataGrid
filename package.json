@@ -241,8 +241,8 @@
       },
       {
         "command": "datagrid.setConsoleLimit",
-        "title": "DataGrid: Set Console Row Limit",
-        "icon": "$(filter)"
+        "title": "DataGrid: Set Console Page Size",
+        "icon": "$(layers)"
       }
     ],
     "keybindings": [
@@ -492,7 +492,7 @@
           "default": 500,
           "minimum": 0,
           "maximum": 100000,
-          "description": "Default row limit applied to SELECT queries without an explicit LIMIT in Query Consoles (0 to disable)."
+          "description": "Default page size used for automatic pagination on SELECT/WITH queries without an explicit LIMIT in Query Consoles (0 to disable pagination)."
         },
         "datagrid.mysql.mysqldumpPath": {
           "type": "string",

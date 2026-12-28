@@ -63,8 +63,9 @@ export class SqlConsoleCodeLensProvider implements vscode.CodeLensProvider {
         const effectiveLimit =
           binding?.rowLimit !== undefined ? binding.rowLimit : defaultLimit;
         return new vscode.CodeLens(topRange, {
-          title: effectiveLimit > 0 ? `$(filter) Limit: ${effectiveLimit}` : '$(filter) Limit: Off',
-          tooltip: 'Set default row limit for SELECT queries without an explicit LIMIT',
+          title: effectiveLimit > 0 ? `$(layers) Page: ${effectiveLimit}` : '$(layers) Page: All',
+          tooltip:
+            'Set page size for automatic pagination on SELECT queries without an explicit LIMIT',
           command: 'datagrid.setConsoleLimit',
         });
       })()

@@ -60,6 +60,10 @@ export function ResultsPanel() {
     await rpcCall('results/copyText', { text });
   };
 
+  const handleLoadPage = (tabId: string, pageIndex: number, pageSize?: number) => {
+    void rpcCall('results/loadPage', { tabId, pageIndex, pageSize });
+  };
+
   const handleExport = async (
     tabId: string,
     columns: QueryColumn[],
@@ -263,6 +267,10 @@ export function ResultsPanel() {
                     <DataGrid
                       columns={tab().result!.columns}
                       rows={tab().result!.rows}
+                      rowOffset={
+                        tab().paginated ? (tab().pageIndex ?? 0) * (tab().pageSize ?? 500) : 0
+                      }
+                      pageKey={`${tab().id}:${tab().pageIndex ?? 0}:${tab().pageSize ?? 0}`}
                       defaultTableName={tab().result!.columns[0]?.table ?? 'results'}
                       onCopyFormatted={handleCopy}
                       onCopyText={handleCopyText}
@@ -270,19 +278,100 @@ export function ResultsPanel() {
                         handleExport(tab().id, cols, rows, scope, opts)
                       }
                       extraToolbar={() => (
-                        <span class="dg-meta">
-                          {tab().connectionName}
-                          {tab().database ? ` / ${tab().database}` : ''} ·{' '}
-                          {tab().result!.durationMs} ms
-                          <Show when={tab().appliedLimit !== undefined}>
-                            {' · '}
-                            <span class={tab().hasMoreRows ? 'dg-status-cancelled' : ''}>
-                              {tab().hasMoreRows
-                                ? `Limited to ${tab().appliedLimit} rows (more available)`
-                                : `Limit: ${tab().appliedLimit}`}
-                            </span>
+                        <>
+                          <Show when={tab().paginated}>
+                            <div class="dg-toolbar-group">
+                              <button
+                                type="button"
+                                class="dg-tool-btn"
+                                title="First page"
+                                aria-label="First page"
+                                disabled={Boolean(tab().isPaging) || (tab().pageIndex ?? 0) === 0}
+                                onClick={() => handleLoadPage(tab().id, 0, tab().pageSize)}
+                              >
+                                «
+                              </button>
+                              <button
+                                type="button"
+                                class="dg-tool-btn"
+                                title="Previous page"
+                                aria-label="Previous page"
+                                disabled={Boolean(tab().isPaging) || (tab().pageIndex ?? 0) === 0}
+                                onClick={() =>
+                                  handleLoadPage(
+                                    tab().id,
+                                    Math.max(0, (tab().pageIndex ?? 0) - 1),
+                                    tab().pageSize
+                                  )
+                                }
+                              >
+                                ‹
+                              </button>
+                              <span class="dg-meta">Page {(tab().pageIndex ?? 0) + 1}</span>
+                              <button
+                                type="button"
+                                class="dg-tool-btn"
+                                title="Next page"
+                                aria-label="Next page"
+                                disabled={Boolean(tab().isPaging) || !tab().hasMoreRows}
+                                onClick={() =>
+                                  handleLoadPage(
+                                    tab().id,
+                                    (tab().pageIndex ?? 0) + 1,
+                                    tab().pageSize
+                                  )
+                                }
+                              >
+                                ›
+                              </button>
+                              <select
+                                aria-label="Rows per page"
+                                disabled={Boolean(tab().isPaging)}
+                                value={String(tab().pageSize ?? 500)}
+                                onChange={(e) => {
+                                  const next = Number.parseInt(e.currentTarget.value, 10) || 500;
+                                  handleLoadPage(tab().id, 0, next);
+                                }}
+                              >
+                                <option value="100">100</option>
+                                <option value="500">500</option>
+                                <option value="1000">1000</option>
+                                <option value="5000">5000</option>
+                              </select>
+                              <button
+                                type="button"
+                                class="dg-tool-btn"
+                                disabled={Boolean(tab().isPaging)}
+                                onClick={() =>
+                                  handleLoadPage(tab().id, tab().pageIndex ?? 0, tab().pageSize)
+                                }
+                              >
+                                Refresh
+                              </button>
+                              <Show when={tab().isPaging}>
+                                <span class="dg-meta">Loading...</span>
+                                <button
+                                  type="button"
+                                  class="dg-tool-btn danger"
+                                  onClick={() =>
+                                    void rpcCall('results/cancelQuery', { tabId: tab().id })
+                                  }
+                                >
+                                  Cancel
+                                </button>
+                              </Show>
+                            </div>
                           </Show>
-                        </span>
+                          <span class="dg-meta">
+                            {tab().connectionName}
+                            {tab().database ? ` / ${tab().database}` : ''} ·{' '}
+                            {tab().result!.durationMs} ms
+                            <Show when={tab().paginated && tab().hasMoreRows}>
+                              {' · '}
+                              <span class="dg-status-cancelled">More rows available</span>
+                            </Show>
+                          </span>
+                        </>
                       )}
                     />
                   </ErrorBoundary>

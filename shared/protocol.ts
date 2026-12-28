@@ -145,6 +145,10 @@ export type ResultsRpcMap = {
     params: { tabId: string };
     result: void;
   };
+  'results/loadPage': {
+    params: { tabId: string; pageIndex: number; pageSize?: number };
+    result: void;
+  };
   'results/copyFormatted': {
     params: ResultsCopyRequest;
     result: { ok: boolean; bytes: number };

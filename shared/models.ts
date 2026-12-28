@@ -286,6 +286,10 @@ export interface ResultTabData {
   executedAt: string;
   appliedLimit?: number;
   hasMoreRows?: boolean;
+  paginated?: boolean;
+  pageIndex?: number;
+  pageSize?: number;
+  isPaging?: boolean;
 }
 
 export type RowKey = Record<string, CellValue>;

@@ -102,19 +102,21 @@ export function detectDangerousStatement(sql: string): { dangerous: boolean; rea
 }
 
 /**
- * Appends a default `LIMIT (defaultLimit + 1)` to top-level `SELECT` / `WITH` queries
- * that do not already specify a top-level `LIMIT`, `INTO`, `FOR UPDATE`, `FOR SHARE`,
+ * Appends a default `LIMIT (pageSize + 1) [OFFSET offset]` to top-level `SELECT` / `WITH`
+ * queries that do not already specify a top-level `LIMIT`, `INTO`, `FOR UPDATE`, `FOR SHARE`,
  * `LOCK IN SHARE MODE`, or `PROCEDURE` clause.
  * Subqueries containing `LIMIT` inside parentheses do not suppress the outer limit.
  */
 export function applyDefaultLimit(
   sql: string,
-  defaultLimit: number
-): { sql: string; limitApplied: boolean; fetchLimit?: number } {
+  defaultLimit: number,
+  offset = 0
+): { sql: string; limitApplied: boolean; fetchLimit?: number; offset?: number } {
   if (!Number.isFinite(defaultLimit) || defaultLimit <= 0) {
     return { sql, limitApplied: false };
   }
   const limit = Math.floor(defaultLimit);
+  const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
   const stripped = stripLeadingComments(sql);
   if (!/^(?:SELECT|WITH)\b/i.test(stripped)) {
     return { sql, limitApplied: false };
@@ -194,10 +196,12 @@ export function applyDefaultLimit(
   }
 
   const withoutTrailingSemi = sql.trimEnd().replace(/;+\s*$/, '');
+  const offsetClause = safeOffset > 0 ? ` OFFSET ${safeOffset}` : '';
   return {
-    sql: `${withoutTrailingSemi} LIMIT ${limit + 1}`,
+    sql: `${withoutTrailingSemi} LIMIT ${limit + 1}${offsetClause}`,
     limitApplied: true,
     fetchLimit: limit,
+    offset: safeOffset,
   };
 }
 
@@ -333,13 +337,103 @@ export class ExecutionEngine {
 
   async cancelTab(tabId: string): Promise<void> {
     const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab || !tab.isRunning) {
+    if (!tab || (!tab.isRunning && !tab.isPaging)) {
       return;
     }
     this.cancelledTabIds.add(tabId);
     const session = this.connectionManager.getSession(tab.connectionId);
     if (session) {
       await session.cancelCurrentQuery().catch(() => undefined);
+    }
+  }
+
+  async loadTabPage(
+    tabId: string,
+    pageIndex: number,
+    nextPageSize?: number
+  ): Promise<void> {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.isRunning || tab.isPaging) {
+      return;
+    }
+
+    const pageSize = Math.max(
+      1,
+      Math.floor(nextPageSize ?? tab.pageSize ?? tab.appliedLimit ?? 500)
+    );
+    const safePageIndex = Math.max(0, Math.floor(pageIndex));
+    const offset = safePageIndex * pageSize;
+    const limited = applyDefaultLimit(tab.sql, pageSize, offset);
+    if (!limited.limitApplied) {
+      return;
+    }
+
+    const conn = this.connectionManager.getConnection(tab.connectionId);
+    if (!conn) {
+      tab.error = 'Connection no longer exists.';
+      this.emit();
+      return;
+    }
+
+    tab.isPaging = true;
+    tab.error = undefined;
+    this.emit();
+
+    const startedAt = new Date().toISOString();
+    const start = performance.now();
+
+    try {
+      const session = await this.connectionManager.connect(tab.connectionId);
+      if (tab.database) {
+        await session.useDatabase(tab.database);
+      }
+
+      const result = await session.execute(limited.sql);
+      const durationMs = result.durationMs ?? Math.round((performance.now() - start) * 100) / 100;
+      const hasMore = result.rows.length > pageSize;
+      if (hasMore) {
+        result.rows = result.rows.slice(0, pageSize);
+        result.rowCount = pageSize;
+      }
+
+      tab.isPaging = false;
+      tab.result = result;
+      tab.paginated = true;
+      tab.pageIndex = safePageIndex;
+      tab.pageSize = pageSize;
+      tab.appliedLimit = pageSize;
+      tab.hasMoreRows = hasMore;
+      tab.executedAt = startedAt;
+      this.cancelledTabIds.delete(tab.id);
+
+      this.recordLog({
+        connectionId: conn.id,
+        connectionName: conn.name,
+        database: tab.database,
+        sql: limited.sql,
+        startedAt,
+        durationMs,
+        rowCount: result.columns.length > 0 ? result.rowCount : undefined,
+        affectedRows: result.affectedRows,
+        status: 'ok',
+      });
+    } catch (err) {
+      const durationMs = Math.round((performance.now() - start) * 100) / 100;
+      const wasCancelled = this.cancelledTabIds.delete(tab.id);
+      const message = err instanceof Error ? err.message : String(err);
+      tab.isPaging = false;
+      tab.error = wasCancelled ? 'Query cancelled.' : message;
+
+      this.recordLog({
+        connectionId: conn.id,
+        connectionName: conn.name,
+        database: tab.database,
+        sql: limited.sql,
+        startedAt,
+        durationMs,
+        status: wasCancelled ? 'cancelled' : 'error',
+        error: tab.error,
+      });
     }
   }
 
@@ -384,10 +478,14 @@ export class ExecutionEngine {
         tab.connectionName = conn.name;
         tab.database = binding.database;
         tab.isRunning = true;
+        tab.isPaging = false;
         tab.result = undefined;
         tab.error = undefined;
         tab.appliedLimit = undefined;
         tab.hasMoreRows = undefined;
+        tab.paginated = undefined;
+        tab.pageIndex = undefined;
+        tab.pageSize = undefined;
         tab.executedAt = startedAt;
       } else {
         tab = {
@@ -414,12 +512,16 @@ export class ExecutionEngine {
         tab.isRunning = false;
         if (limited.limitApplied && limited.fetchLimit !== undefined) {
           tab.appliedLimit = limited.fetchLimit;
+          tab.pageSize = limited.fetchLimit;
+          tab.pageIndex = 0;
           if (result.rows.length > limited.fetchLimit) {
             result.rows = result.rows.slice(0, limited.fetchLimit);
             result.rowCount = limited.fetchLimit;
             tab.hasMoreRows = true;
+            tab.paginated = true;
           } else {
             tab.hasMoreRows = false;
+            tab.paginated = false;
           }
         }
         tab.result = result;

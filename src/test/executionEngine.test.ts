@@ -9,6 +9,8 @@ import {
 } from '../core/executionEngine.js';
 import type { ConnectionManager } from '../core/connectionManager.js';
 import { QueryHistoryStore } from '../core/queryHistory.js';
+import type { QueryResult } from '../../shared/models.js';
+import type { IDbSession } from '../drivers/types.js';
 import { MySqlDialect } from '../drivers/mysql/mysqlDialect.js';
 
 function createMemStorage(): StorageLike {
@@ -86,6 +88,13 @@ describe('executionEngine helpers', () => {
       sql: 'SELECT * FROM users LIMIT 501',
       limitApplied: true,
       fetchLimit: 500,
+      offset: 0,
+    });
+    expect(applyDefaultLimit('SELECT * FROM users;', 500, 1000)).toEqual({
+      sql: 'SELECT * FROM users LIMIT 501 OFFSET 1000',
+      limitApplied: true,
+      fetchLimit: 500,
+      offset: 1000,
     });
     expect(applyDefaultLimit('SELECT * FROM users LIMIT 10', 500)).toEqual({
       sql: 'SELECT * FROM users LIMIT 10',
@@ -96,16 +105,93 @@ describe('executionEngine helpers', () => {
       sql: 'SELECT * FROM (SELECT * FROM users LIMIT 5) t LIMIT 501',
       limitApplied: true,
       fetchLimit: 500,
+      offset: 0,
     });
     expect(applyDefaultLimit('WITH cte AS (SELECT 1) SELECT * FROM cte', 100)).toEqual({
       sql: 'WITH cte AS (SELECT 1) SELECT * FROM cte LIMIT 101',
       limitApplied: true,
       fetchLimit: 100,
+      offset: 0,
     });
     expect(applyDefaultLimit('SELECT * FROM users FOR UPDATE', 500).limitApplied).toBe(false);
     expect(applyDefaultLimit('SHOW TABLES', 500).limitApplied).toBe(false);
     expect(applyDefaultLimit('INSERT INTO users VALUES (1)', 500).limitApplied).toBe(false);
     expect(applyDefaultLimit('SELECT * FROM users', 0).limitApplied).toBe(false);
+  });
+
+  it('auto-enables pagination for large SELECT results and supports loading subsequent pages', async () => {
+    const executedSql: string[] = [];
+    const makeRows = (ids: number[]): QueryResult => ({
+      columns: [{ name: 'id', nativeType: 'int', canonicalType: 'number' }],
+      rows: ids.map((id) => [{ kind: 'number', value: String(id) }]),
+      rowCount: ids.length,
+      durationMs: 2,
+    });
+
+    const session = {
+      async useDatabase() {},
+      async execute(sql: string): Promise<QueryResult> {
+        executedSql.push(sql);
+        if (sql.includes('LIMIT 3 OFFSET 2')) {
+          return makeRows([3]); // final page: fewer than sentinel
+        }
+        if (sql.includes('LIMIT 2')) {
+          return makeRows([1, 2]);
+        }
+        if (sql.includes('LIMIT 3')) {
+          return makeRows([1, 2, 3]); // exceeds pageSize=2
+        }
+        return makeRows([1]);
+      },
+      async cancelCurrentQuery() {},
+    } as unknown as IDbSession;
+
+    const cm = {
+      getConnection: () => ({ id: 'c1', name: 'Local', driver: 'mysql', readOnly: false }),
+      connect: async () => session,
+      getSession: () => session,
+    } as unknown as ConnectionManager;
+
+    const history = new QueryHistoryStore(createMemStorage());
+    const engine = new ExecutionEngine(cm, history);
+
+    // Large result set (> pageSize 2) auto-enables pagination
+    const [tab] = await engine.executeStatements(
+      { connectionId: 'c1', database: 'app', txMode: 'auto', inTransaction: false },
+      ['SELECT id FROM items'],
+      2
+    );
+    expect(executedSql[0]).toBe('SELECT id FROM items LIMIT 3');
+    expect(tab.paginated).toBe(true);
+    expect(tab.pageIndex).toBe(0);
+    expect(tab.pageSize).toBe(2);
+    expect(tab.hasMoreRows).toBe(true);
+    expect(tab.result?.rows).toHaveLength(2);
+
+    // Load page 2 (final page) — stays paginated so user can navigate back
+    await engine.loadTabPage(tab.id, 1);
+    expect(executedSql[1]).toBe('SELECT id FROM items LIMIT 3 OFFSET 2');
+    expect(tab.paginated).toBe(true);
+    expect(tab.pageIndex).toBe(1);
+    expect(tab.hasMoreRows).toBe(false);
+    expect(tab.result?.rows).toEqual([[{ kind: 'number', value: '3' }]]);
+
+    // Changing page size resets to page 0
+    await engine.loadTabPage(tab.id, 0, 1);
+    expect(executedSql[2]).toBe('SELECT id FROM items LIMIT 2');
+    expect(tab.pageSize).toBe(1);
+    expect(tab.pageIndex).toBe(0);
+    expect(tab.hasMoreRows).toBe(true);
+    expect(engine.getState().logs).toHaveLength(3);
+
+    // Small result set keeps pagination disabled
+    const [smallTab] = await engine.executeStatements(
+      { connectionId: 'c1', database: 'app', txMode: 'auto', inTransaction: false },
+      ['SELECT id FROM tiny'],
+      10
+    );
+    expect(smallTab.paginated).toBe(false);
+    expect(smallTab.hasMoreRows).toBe(false);
   });
 
   it('records external DML/DDL entries into both SQL log and QueryHistoryStore', () => {

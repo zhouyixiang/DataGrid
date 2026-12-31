@@ -1,4 +1,4 @@
-# DataGrid
+# QueryGrid
 
 Fast, full-featured MySQL database client for VS Code — architected around a database-agnostic driver interface (`IDatabaseDriver` + `ISqlDialect`) for easy multi-database expansion.
 

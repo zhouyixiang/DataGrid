@@ -2,7 +2,7 @@
 
 ## 0.1.0 - 2026-12-28
 
-Initial release of **DataGrid**:
+Initial release of **QueryGrid**:
 
 - MySQL / MariaDB connection management with `SecretStorage`, SSH tunneling, and SSL/TLS modes (`preferred`, `required`, `verify_ca`, `verify_identity`).
 - Database Explorer with compact nullability indicators, schema visibility filtering, visual Database & Table Designers, and Go to Object.

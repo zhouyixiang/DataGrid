@@ -1,6 +1,6 @@
 {
-  "name": "datagrid",
-  "displayName": "DataGrid",
+  "name": "querygrid",
+  "displayName": "QueryGrid",
   "description": "Fast, full-featured MySQL database client for VS Code (architected for multi-database support)",
   "version": "0.1.0",
   "publisher": "zhouyixiang",
